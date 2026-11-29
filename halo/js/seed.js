@@ -341,8 +341,39 @@ export function buildSeed() {
   const config = {
     projectStart: '2026-11-02', projectEnd: '2027-10-31',
     reviewCycleDays: 7, checkinIntervalDays: 2, cycleStart: '2026-11-23',
-    slipThresholdDays: 7,
+    slipThresholdDays: 7, reminderDaysBefore: 3,
   };
+
+  // Team members: internal profiles kept by leads (no logins). One person can be on several teams.
+  const M_ = (id, name, description, email, phone, teams) => ({ id, name, description, email, phone, teams });
+  const members = [
+    M_('M-1', 'Alex Rivera', 'Frame CAD and FEA. Shop-certified on the mill.', 'alex.rivera@example.edu', '(805) 555-0101', ['lead1']),
+    M_('M-2', 'Sam Patel', 'Tank and bulkhead design; runs the hydrostatic proof.', 'sam.patel@example.edu', '', ['lead1']),
+    M_('M-3', 'Jordan Lee', 'Landing legs and drop-test rig.', 'jordan.lee@example.edu', '(805) 555-0103', ['lead1', 'lead4']),
+    M_('M-4', 'Taylor Nguyen', 'P&ID owner and pressurant procurement.', 'taylor.nguyen@example.edu', '(805) 555-0104', ['lead2']),
+    M_('M-5', 'Riley Chen', 'Static-fire stand and fill cart.', 'riley.chen@example.edu', '', ['lead2', 'lead3']),
+    M_('M-6', 'Morgan Diaz', 'Pintle injector CFD and cold-flow testing.', 'morgan.diaz@example.edu', '(805) 555-0106', ['lead3']),
+    M_('M-7', 'Casey Park', 'Regen chamber thermal analysis; vendor contact.', 'casey.park@example.edu', '', ['lead3']),
+    M_('M-8', 'Jamie Brooks', 'TVC gimbal mechanism and actuators.', 'jamie.brooks@example.edu', '(805) 555-0108', ['lead4']),
+    M_('M-9', 'Drew Kim', 'PFC board layout and bring-up.', 'drew.kim@example.edu', '(805) 555-0109', ['lead5']),
+    M_('M-10', 'Avery Shah', 'Flight software: state estimation and HIL sim.', 'avery.shah@example.edu', '', ['lead5', 'lead4']),
+    M_('M-11', 'Quinn Ortiz', 'DAQ board and sensors.', 'quinn.ortiz@example.edu', '(805) 555-0111', ['lead5', 'lead2']),
+  ];
+  const assign = (taskId, list) => { const t = tasks.find(x => x.id === taskId); if (t) t.assignees = list.map(([memberId, remind, daysBefore]) => ({ memberId, remind, daysBefore })); };
+  tasks.forEach(t => { t.assignees = t.assignees || []; });
+  assign('pd-st', [['M-1', true, 3]]);
+  assign('pd-tk', [['M-2', true, 3]]);
+  assign('wp-st-leg-1', [['M-3', true, 5]]);
+  assign('req-fl', [['M-4', true, 21]]);
+  assign('copv', [['M-4', true, 14]]);
+  assign('req-gse', [['M-5', true, 7]]);
+  assign('b-stand', [['M-5', false, 3]]);
+  assign('req-pr', [['M-6', true, 30], ['M-7', false, 3]]);
+  assign('pd-inj', [['M-6', true, 5]]);
+  assign('pd-ch', [['M-7', true, 5]]);
+  assign('pd-tvc', [['M-8', true, 3], ['M-3', false, 3]]);
+  assign('req-av', [['M-9', true, 3], ['M-10', true, 3]]);
+  assign('b-daq', [['M-11', true, 7]]);
 
   // Baseline v1: the plan as first agreed.
   const sched1 = computeSchedule(tasks);
@@ -397,8 +428,8 @@ export function buildSeed() {
   ];
 
   const state = {
-    schemaVersion: 1, config, people, wbs, workPackages, tasks, checkins, changeRequests,
-    baselines: [baseline1, baseline2], decisions, published: null,
+    schemaVersion: 2, config, people, members, wbs, workPackages, tasks, checkins, changeRequests,
+    baselines: [baseline1, baseline2], decisions, outbox: [], published: null,
   };
   state.published = rollupPublic(state, baseline1, '2026-11-10T18:00:00Z', 'First public schedule.');
   return state;

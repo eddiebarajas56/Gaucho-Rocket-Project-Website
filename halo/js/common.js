@@ -44,6 +44,18 @@ export async function decideCR(crId, decision, comment, pmId) {
   await store.saveChangeRequest({ ...cr, state: decision, comment, decidedAt: now, impact: { gates: impact.gates, leads: impact.leads } });
   const verb = { approved: 'approved', returned: 'returned for revision', rejected: 'rejected' }[decision];
   let links = [cr.id];
+  const adds = cr.adds || [];
+  const recs = a => (s[a.coll] || []).find(x => x.id === a.id);
+  if (decision === 'approved') {
+    for (const a of adds) { const r = recs(a); if (r) { const { pendingCR, draftBy, ...clean } = r; await store.save(a.coll, clean); } }
+  } else if (decision === 'rejected') {
+    for (const a of adds.filter(a => a.coll === 'tasks')) await store.deleteTask(a.id);
+    for (const a of adds.filter(a => a.coll === 'workPackages')) await store.deleteWorkPackage(a.id);
+    for (const a of adds.filter(a => a.coll === 'wbs')) await store.deleteWbs(a.id);
+  } else if (decision === 'returned') {
+    // back into the lead's draft so they can revise and resubmit
+    for (const a of adds) { const r = recs(a); if (r) await store.save(a.coll, { ...r, pendingCR: 'draft' }); }
+  }
   if (decision === 'approved') {
     for (const c of cr.changes) {
       const t = s.tasks.find(x => x.id === c.taskId);
@@ -60,6 +72,7 @@ export async function decideCR(crId, decision, comment, pmId) {
  *  Without: the PM re-baselines to the current plan. */
 export async function newBaseline(pmId, note, crIds = [], crPatch = null) {
   const s = await store.snapshot();
+  s.tasks = s.tasks.filter(t => !t.pendingCR); // proposals never enter a baseline
   const prev = s.baselines[s.baselines.length - 1];
   const version = (prev?.version || 0) + 1;
   let inputs;
@@ -70,6 +83,19 @@ export async function newBaseline(pmId, note, crIds = [], crPatch = null) {
   const sched = M.scheduleFromInputs(s.tasks, inputs, {}, s.config.projectStart);
   await store.addBaseline({ version, at: new Date().toISOString(), by: pmId, note, crIds, inputs, tasks: M.snapshotTimes(sched) });
   return version;
+}
+
+/** Queue every reminder that is due today. Preview: logs "would send" instead of emailing. */
+export async function runReminders() {
+  const s = await store.snapshot();
+  const due = M.dueReminders(s);
+  for (const r of due) {
+    if (!r.to) continue;
+    await store.sendEmail({ key: r.key, to: r.to, memberId: r.memberId, taskId: r.taskId,
+      subject: `HALO reminder: "${r.task}" due ${M.fmt(r.due, { weekday: 'short', month: 'short', day: 'numeric' })}`,
+      body: `Hi ${r.name},\n\nThis is a reminder that "${r.task}" is due ${M.fmtY(r.due)}. If the date is at risk, tell your lead so they can update the plan.\n\nHALO team tool` });
+  }
+  return due.length;
 }
 
 export async function publishLatest(pmId, note) {
@@ -99,7 +125,12 @@ export function crSummary(s, cr) {
     if ((c.after.start || null) !== (c.before.start || null)) parts.push(`start ${c.before.start ? M.fmt(c.before.start) : 'from links'} → ${c.after.start ? M.fmt(c.after.start) : 'from links'}`);
     if (M.expDur(c.after.dur) !== M.expDur(c.before.dur)) parts.push(`duration ${M.expDur(c.before.dur)} → ${M.expDur(c.after.dur)} d`);
     return `<b>${esc(t ? t.name : c.taskId)}</b>: ${parts.join(', ') || 'estimate spread changed'}`;
-  }).join('<br>');
+  }).concat((cr.adds || []).map(a => {
+    const r = (s[a.coll] || []).find(x => x.id === a.id);
+    const kind = { wbs: 'component', workPackages: 'work package', tasks: 'task' }[a.coll];
+    const where = a.coll === 'wbs' && r ? ` (${esc(r.id)} under ${esc(r.parent)})` : a.coll === 'workPackages' && r ? ` (${esc(r.phase)} under ${esc(r.wbsId)})` : '';
+    return `<b>Add ${kind}</b>: ${esc(r ? r.name : a.name)}${where}`;
+  })).join('<br>');
 }
 export function impactHtml(s, impact) {
   if (!impact) return '';

@@ -8,7 +8,8 @@
 //   public L2 rollup of the published snapshot only, read-only
 import * as M from './model.js';
 
-const ROW = 30, GROW = 40;
+const GROW = 40;
+const ROWS = [20, 24, 30, 38, 48];
 const ZOOMS = { term: 1.6, month: 3, week: 7 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -16,7 +17,7 @@ export function createSchedule(el, opts) {
   const { mode, store } = opts;
   const user = opts.user || null;
   const ui = {
-    zoom: 'month', showBase: true, showLinks: false, showPending: true, showAll: mode !== 'lead', showEmpty: false,
+    zoom: 'month', showBase: mode !== 'lead', rowH: mode === 'lead' ? 30 : 30, showLinks: false, showPending: true, showAll: mode !== 'lead', showEmpty: false,
     expanded: new Set(), selected: null, drafts: {}, previewCR: null, reason: '', just: '', initialized: false,
   };
   let state = null;
@@ -24,7 +25,7 @@ export function createSchedule(el, opts) {
   const listeners = {};
 
   async function refresh() {
-    state = await store.snapshot();
+    state = hideOthersDrafts(await store.snapshot(), user);
     if (!ui.initialized) {
       ui.initialized = true;
       state.wbs.filter(w => w.level === 2).forEach(w => ui.expanded.add(w.id));
@@ -45,6 +46,9 @@ export function createSchedule(el, opts) {
     if (t.milestone) return false;
     return M.ownerOfTask(state, t) === user.id;
   }
+  const isOwnPending = t => !!(t && t.pendingCR && mode === 'lead' && user && t.draftBy === user.id);
+  const canStructure = id => mode === 'pm' || (mode === 'lead' && user && l2owner(id) === user.id);
+  function pendTag(x) { return x.pendingCR ? `<span class="pill submitted" title="Added by a lead, waiting on the PM">${x.pendingCR === 'draft' ? 'draft' : esc(x.pendingCR)}</span>` : ''; }
   function pendingCRs() {
     if (!ui.showPending) return [];
     let crs = state.changeRequests.filter(c => c.state === 'submitted');
@@ -87,7 +91,7 @@ export function createSchedule(el, opts) {
       let h = '';
       for (const g of milestones) {
         const c = cur[g.id], b = bt[g.id], p = prop && prop[g.id];
-        const slip = b ? c.end - M.toDay(b.end) : 0;
+        const slip = b && ui.showBase ? c.end - M.toDay(b.end) : 0;
         if (ui.showBase && b && slip) h += `<div class="dia base" style="left:${X(M.toDay(b.end))}px" title="Baseline ${esc(g.gateType)} ${M.fmt(b.end)}"></div>`;
         if (p && p.end !== c.end) h += `<div class="dia prop" style="left:${X(p.end)}px" title="Proposed: ${M.fmt(p.end)} (${sign(p.end - c.end)} d)"></div>`;
         h += `<div class="dia${ui.selected === g.id ? ' sel' : ''}" data-task="${g.id}" style="left:${X(c.end)}px" title="${esc(g.name)}: ${M.fmtY(c.end)}"></div>`;
@@ -120,15 +124,16 @@ export function createSchedule(el, opts) {
           h += `<div class="sum" style="left:${X(cs)}px;width:${Math.max(3, X(ce) - X(cs))}px" title="${esc(elw.name)}: ${M.fmt(cs)} to ${M.fmtY(ce)} · ${pct}% done"><div class="pf" style="width:${pct}%"></div></div>`;
           if (prop) {
             const pe = Math.max(...sub.map(t => prop[t.id].end)), ps = Math.min(...sub.map(t => prop[t.id].start));
-            if (pe !== ce || ps !== cs) h += `<div class="bar-prop" style="top:9px;height:12px;left:${X(ps)}px;width:${Math.max(3, X(pe) - X(ps))}px"></div>`;
+            if (pe !== ce || ps !== cs) h += `<div class="bar-prop" style="top:calc(var(--rh)*.3);height:calc(var(--rh)*.4);left:${X(ps)}px;width:${Math.max(3, X(pe) - X(ps))}px"></div>`;
           }
         }
         const owner = elw.level === 2 ? `<span class="own${user && elw.owner === user.id ? ' me' : ''}">${esc(M.personName(state, elw.owner))}</span>` : '';
         const caret = hasKids ? `<button class="caret" data-act="toggle" data-id="${elw.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(elw.name)}">${open ? '▼' : '▶'}</button>` : '<span class="caret"></span>';
-        const acts = mode === 'pm' ? `<span class="acts"><button data-act="add-el" data-id="${elw.id}" title="Add child WBS element">+el</button><button data-act="add-wp" data-id="${elw.id}" title="Add work package">+wp</button><button data-act="ren-el" data-id="${elw.id}" title="Rename">✎</button><button data-act="del-el" data-id="${elw.id}" title="Delete element">×</button></span>` : '';
+        const acts = mode === 'pm' ? `<span class="acts"><button data-act="add-el" data-id="${elw.id}" title="Add child WBS element">+el</button><button data-act="add-wp" data-id="${elw.id}" title="Add work package">+wp</button><button data-act="ren-el" data-id="${elw.id}" title="Rename">✎</button><button data-act="del-el" data-id="${elw.id}" title="Delete element">×</button></span>`
+          : canStructure(elw.id) ? `<span class="acts"><button data-act="add-el" data-id="${elw.id}" title="Propose a new component under this one">+component</button><button data-act="add-wp" data-id="${elw.id}" title="Propose a work package">+wp</button>${isOwnPending(elw) ? `<button data-act="del-el" data-id="${elw.id}" title="Withdraw">×</button>` : ''}</span>` : '';
         const dim = !sub.length ? ' dim' : '';
-        rows.push(rowHtml(`l${Math.min(elw.level, 4)}${dim}`, `<span style="width:${(depth) * 12}px;flex:none"></span>${caret}<span class="id">${elw.id}</span><span class="nm" title="${esc(elw.name)}">${esc(elw.name)}</span>${owner}${acts}`, h));
-        y += ROW;
+        rows.push(rowHtml(`l${Math.min(elw.level, 4)}${dim}`, `<span style="width:${(depth) * 12}px;flex:none"></span>${caret}<span class="id">${elw.id}</span><span class="nm" title="${esc(elw.name)}">${esc(elw.name)}</span>${pendTag(elw)}${owner}${acts}`, h));
+        y += ui.rowH;
         if (!open) continue;
         for (const wp of (wpByWbs[elw.id] || [])) {
           const ts = tasksByWp[wp.id] || [];
@@ -138,9 +143,10 @@ export function createSchedule(el, opts) {
             rowOfTask[t.id] = { y, x0: X(c.start), x1: X(c.end) };
             hb += barHtml(t, c, bt[t.id], prop && prop[t.id], ui.drafts[t.id]);
           }
-          const acts2 = mode === 'pm' ? `<span class="acts"><button data-act="add-task" data-id="${wp.id}" title="Add task">+task</button><button data-act="ren-wp" data-id="${wp.id}" title="Rename">✎</button><button data-act="del-wp" data-id="${wp.id}" title="Delete work package">×</button></span>` : '';
-          rows.push(rowHtml('wp', `<span style="width:${(depth + 1) * 12 + 16}px;flex:none"></span><span class="ph ${wp.phase}">${wp.phase}</span><span class="nm" title="${esc(wp.name)}">${esc(wp.name)}</span>${acts2}`, hb));
-          y += ROW;
+          const acts2 = mode === 'pm' ? `<span class="acts"><button data-act="add-task" data-id="${wp.id}" title="Add task">+task</button><button data-act="ren-wp" data-id="${wp.id}" title="Rename">✎</button><button data-act="del-wp" data-id="${wp.id}" title="Delete work package">×</button></span>`
+            : canStructure(elw.id) ? `<span class="acts"><button data-act="add-task" data-id="${wp.id}" title="Propose a task">+task</button>${isOwnPending(wp) ? `<button data-act="del-wp" data-id="${wp.id}" title="Withdraw">×</button>` : ''}</span>` : '';
+          rows.push(rowHtml('wp', `<span style="width:${(depth + 1) * 12 + 16}px;flex:none"></span><span class="ph ${wp.phase}">${wp.phase}</span><span class="nm" title="${esc(wp.name)}">${esc(wp.name)}</span>${pendTag(wp)}${acts2}`, hb));
+          y += ui.rowH;
         }
         visit(elw.id, depth + 1);
       }
@@ -159,7 +165,7 @@ export function createSchedule(el, opts) {
         const to = rowOfTask[t.id]; if (!to) continue;
         for (const d of t.deps || []) {
           const fr = rowOfTask[d]; if (!fr) continue;
-          const y1 = fr.y + (state.tasks.find(x => x.id === d)?.milestone ? 26 : 15), y2 = to.y + (t.milestone ? 26 : 15);
+          const y1 = fr.y + (state.tasks.find(x => x.id === d)?.milestone ? 26 : ui.rowH / 2), y2 = to.y + (t.milestone ? 26 : ui.rowH / 2);
           const x1 = fr.x1, x2 = to.x0;
           const xm = Math.max(x1 + 4, Math.min(x2 - 4, x1 + 8));
           paths += `<path d="M${x1} ${y1} H${xm} V${y2} H${x2}" marker-end="url(#arw)"/>`;
@@ -172,18 +178,19 @@ export function createSchedule(el, opts) {
       <span class="sch-title">${esc(opts.title || 'Program schedule')}</span>
       <span class="seg" role="group" aria-label="Zoom">${Object.keys(ZOOMS).map(z => `<button data-act="zoom" data-z="${z}" aria-pressed="${ui.zoom === z}">${z}</button>`).join('')}</span>
       <span class="seg"><button data-act="expand-all">Expand all</button><button data-act="collapse-all">Collapse</button></span>
-      <label><input type="checkbox" data-act="opt" data-k="showBase" ${ui.showBase ? 'checked' : ''}> Baseline${base ? ` v${base.version}` : ''}</label>
+      <span class="seg" role="group" aria-label="Row height"><button data-act="rows" data-d="-1" title="Shorter rows" aria-label="Shorter rows">rows −</button><button data-act="rows" data-d="1" title="Taller rows" aria-label="Taller rows">rows +</button></span>
+      ${mode === 'pm' ? `<label><input type="checkbox" data-act="opt" data-k="showBase" ${ui.showBase ? 'checked' : ''}> Baseline${base ? ` v${base.version}` : ''}</label>` : ''}
       <label><input type="checkbox" data-act="opt" data-k="showPending" ${ui.showPending ? 'checked' : ''}> Pending changes</label>
       <label><input type="checkbox" data-act="opt" data-k="showLinks" ${ui.showLinks ? 'checked' : ''}> Links</label>
       ${mode === 'pm' ? `<label><input type="checkbox" data-act="opt" data-k="showEmpty" ${ui.showEmpty ? 'checked' : ''}> Full WBS (empty L4)</label>` : ''}
       ${mode === 'lead' ? `<label><input type="checkbox" data-act="opt" data-k="showAll" ${ui.showAll ? 'checked' : ''}> Whole program (others read-only)</label>` : ''}
       ${ui.previewCR ? `<span class="pill submitted">Previewing ${esc(ui.previewCR)} <button class="btn2 sm" data-act="clear-preview">show all</button></span>` : ''}
       <span class="grow"></span>
-      <span class="muted">${mode === 'pm' ? 'PM: drag or resize any bar, click to edit, hover a row for + / ✎ / ×' : mode === 'lead' ? 'Drag or resize your bars to propose a change' : ''}</span>`;
+      <span class="muted">${mode === 'pm' ? 'PM: drag or resize any bar, click to edit, hover a row for + / ✎ / ×' : mode === 'lead' ? 'Drag your bars, or hover a row for + component / + task; all become a change request' : ''}</span>`;
 
     const sc0 = el.querySelector('.sch-scroll');
     const keep = sc0 ? [sc0.scrollTop, sc0.scrollLeft] : null;
-    el.innerHTML = `<div class="sch" style="--labw:${mode === 'lead' ? 280 : 300}px">
+    el.innerHTML = `<div class="sch" style="--labw:${mode === 'lead' ? 280 : 300}px;--rh:${ui.rowH}px">
       <div class="sch-tools">${tools}</div>
       <div class="sch-scroll"><div class="sch-inner" style="width:calc(var(--labw) + ${W}px)">
         <div class="sch-head"><div class="lab">WBS / work package · owner</div><div class="sch-months" style="width:${W}px">${monthsHtml()}</div></div>
@@ -197,7 +204,7 @@ export function createSchedule(el, opts) {
     wire(W);
   }
 
-  function rowHtml(cls, lab, trk, h = ROW) {
+  function rowHtml(cls, lab, trk, h = ui.rowH) {
     return `<div class="sch-row ${cls}" style="height:${h}px"><div class="lab">${lab}</div><div class="trk" style="width:${Math.ceil((t1 - t0) * px())}px;height:${h}px">${trk}</div></div>`;
   }
 
@@ -211,14 +218,16 @@ export function createSchedule(el, opts) {
     const edit = canEditTask(t);
     const status = t.status || 'not_started';
     const lbl = (status === 'done' ? '✓ ' : status === 'at_risk' ? '⚠ ' : '') + t.name;
-    const tip = `${t.name}\n${M.fmt(c.start)} to ${M.fmtY(c.end)} (${M.expDur(t.dur)} d expected; ${t.dur.o}/${t.dur.m}/${t.dur.p})\n${M.STATUS[status] || status}, ${t.pct || 0}%${t.pass ? '\nPass: ' + t.pass : ''}`;
+    const who = (t.assignees || []).map(a => memberName(a.memberId)).filter(Boolean);
+    const tip = `${t.name}\n${M.fmt(c.start)} to ${M.fmtY(c.end)} (${M.expDur(t.dur)} d expected; ${t.dur.o}/${t.dur.m}/${t.dur.p})\n${M.STATUS[status] || status}, ${t.pct || 0}%${who.length ? '\nAssigned: ' + who.join(', ') : ''}${t.pass ? '\nPass: ' + t.pass : ''}${t.pendingCR ? '\nProposed by a lead (' + t.pendingCR + '), not yet approved' : ''}`;
     const wp = state.workPackages.find(w => w.id === t.wpId);
-    h += `<div class="bar ${wp ? wp.phase : 'build'} ${status}${t.ladder ? ' ladder' : ''}${edit ? ' edit' : ' ro'}${ui.selected === t.id ? ' sel' : ''}" data-task="${t.id}" style="left:${X(c.start)}px;width:${Math.max(4, X(c.end) - X(c.start))}px" title="${esc(tip)}">${esc(lbl)}<div class="pf" style="width:${t.pct || 0}%"></div>${edit ? '<div class="h" data-resize="1"></div>' : ''}</div>`;
+    h += `<div class="bar ${wp ? wp.phase : 'build'} ${status}${t.ladder ? ' ladder' : ''}${edit ? ' edit' : ' ro'}${t.pendingCR ? ' pend' : ''}${ui.selected === t.id ? ' sel' : ''}" data-task="${t.id}" style="left:${X(c.start)}px;width:${Math.max(4, X(c.end) - X(c.start))}px" title="${esc(tip)}">${esc(lbl)}${who.length ? `<span class="who">${who.length}👤</span>` : ''}<div class="pf" style="width:${t.pct || 0}%"></div>${edit ? '<div class="h" data-resize="1"></div>' : ''}</div>`;
     if (p && (p.start !== c.start || p.end !== c.end || draft)) {
       h += `<div class="bar-prop${draft || inDraftRipple(t.id) ? ' draft' : ''}" style="left:${X(p.start)}px;width:${Math.max(4, X(p.end) - X(p.start))}px" title="Proposed: ${M.fmt(p.start)} to ${M.fmt(p.end)}"></div>`;
     }
     return h;
   }
+  function memberName(id) { const m = (state.members || []).find(x => x.id === id); return m ? m.name : null; }
   function inDraftRipple(id) { return !!(dprop && curS && (dprop[id].start !== curS[id].start || dprop[id].end !== curS[id].end)); }
 
   function monthsHtml() {
@@ -238,17 +247,25 @@ export function createSchedule(el, opts) {
 
   function legendHtml() {
     return `<div class="sch-legend">
-      <span><i class="lg-base"></i>Baseline</span><span><i class="lg-cur"></i>Current prediction</span>
-      <span><i class="lg-prop"></i>Pending change request</span>${mode === 'lead' ? '<span><i class="lg-draft"></i>Your draft (and ripple)</span>' : ''}
+      ${mode === 'pm' ? '<span><i class="lg-base"></i>Baseline</span>' : ''}<span><i class="lg-cur"></i>Current prediction</span>
+      <span><i class="lg-prop"></i>Pending change request / proposed item</span>${mode === 'lead' ? '<span><i class="lg-draft"></i>Your draft (and ripple)</span>' : ''}
       <span><i class="lg-wh"></i>Pessimistic finish</span><span><i class="lg-gate"></i>Gate</span><span><i class="lg-today"></i>Today</span>
       <span>Phases: <span class="ph design">design</span> <span class="ph build">build</span> <span class="ph test">test</span> <span class="ph integrate">integrate</span></span>
       <span>Dark left edge = test-ladder step with pass criteria · ⚠ at risk · ✓ done</span></div>`;
   }
 
   // ---------- lead draft tray ----------
+  function draftAdds() {
+    if (!user) return [];
+    const mine = x => x.pendingCR === 'draft' && x.draftBy === user.id;
+    return [...state.wbs.filter(mine).map(x => ({ coll: 'wbs', id: x.id, name: x.name, kind: 'component' })),
+      ...state.workPackages.filter(mine).map(x => ({ coll: 'workPackages', id: x.id, name: x.name, kind: 'work package' })),
+      ...state.tasks.filter(mine).map(x => ({ coll: 'tasks', id: x.id, name: x.name, kind: 'task' }))];
+  }
   function trayHtml() {
     const ids = Object.keys(ui.drafts);
-    if (!ids.length) return '';
+    const adds = draftAdds();
+    if (!ids.length && !adds.length) return '';
     const imp = M.impactOf(state, ui.drafts, user.id);
     const lines = ids.map(id => {
       const t = state.tasks.find(x => x.id === id), d = ui.drafts[id];
@@ -256,12 +273,12 @@ export function createSchedule(el, opts) {
       if (d.start !== undefined) parts.push(`start → ${d.start ? M.fmt(d.start) : 'from links'}`);
       if (d.dur) parts.push(`duration ${M.expDur(t.dur)} → ${M.expDur(d.dur)} d`);
       return `<li><b>${esc(t.name)}</b>: ${parts.join(', ')}</li>`;
-    }).join('');
+    }).join('') + adds.map(a => `<li><b>Add ${a.kind}</b>: ${esc(a.name)}</li>`).join('');
     const gates = imp.gates.length ? imp.gates.map(g => `<span class="slip">${esc(gateLabel(g.id))} ${sign(g.days)} d</span>`).join(', ') : 'no gate moves';
     const leads = imp.leads.length ? 'touches ' + imp.leads.map(l => esc(M.personName(state, l))).join(', ') : 'no other leads affected';
     const big = imp.gates.some(g => Math.abs(g.days) >= (+state.config.slipThresholdDays || 7));
     return `<div class="sch-tray">
-      <div><h3>Draft change request · ${ids.length} change${ids.length > 1 ? 's' : ''}</h3><ul>${lines}</ul>
+      <div><h3>Draft change request · ${ids.length + adds.length} item${ids.length + adds.length > 1 ? 's' : ''}</h3><p class="tiny" style="margin:0;color:#b7c3ce">Additions already show on your schedule, marked as proposed, until the PM decides.</p><ul>${lines}</ul>
         <div class="impact">Impact (auto): ${gates}; ${leads}.${big ? '<br><b>Above the slip threshold: expect an in-person variance review.</b>' : ''}</div></div>
       <div><label class="field"><span>Reason</span><select data-act="reason"><option value="">Choose…</option>${Object.entries(M.REASONS).map(([k, v]) => `<option value="${k}" ${ui.reason === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="field"><span>Justification (required)</span><textarea data-act="just" placeholder="What changed, what evidence, what you tried to hold the date">${esc(ui.just)}</textarea></label>
@@ -284,12 +301,14 @@ export function createSchedule(el, opts) {
       ${wp ? `<dt>Work pkg</dt><dd>${esc(wp.name)} (${wp.phase})</dd>` : ''}
       <dt>Owner</dt><dd>${esc(M.personName(state, owner))}</dd>
       <dt>Current</dt><dd>${M.fmt(c.start)} → ${M.fmtY(c.end)}</dd>
-      ${b ? `<dt>Baseline</dt><dd>${M.fmt(b.start)} → ${M.fmtY(b.end)} ${c.end - M.toDay(b.end) ? `<b style="color:var(--risk)">(${sign(c.end - M.toDay(b.end))} d)</b>` : ''}</dd>` : ''}
+      ${b && mode === 'pm' ? `<dt>Baseline</dt><dd>${M.fmt(b.start)} → ${M.fmtY(b.end)} ${c.end - M.toDay(b.end) ? `<b style="color:var(--risk)">(${sign(c.end - M.toDay(b.end))} d)</b>` : ''}</dd>` : ''}
       ${!t.milestone ? `<dt>3-point</dt><dd>${t.dur.o} / ${t.dur.m} / ${t.dur.p} d → expect ${M.expDur(t.dur)} d</dd><dt>Status</dt><dd>${M.STATUS[t.status] || t.status}, ${t.pct || 0}%</dd>` : ''}
       <dt>After</dt><dd>${(t.deps || []).map(d => esc(nameOf(d))).join(', ') || 'none (chain start)'}</dd>
+      ${!t.milestone ? `<dt>Assigned</dt><dd>${(t.assignees || []).map(a => esc(memberName(a.memberId) || '?') + (a.remind ? ` <span class="tiny muted">(remind ${a.daysBefore} d before)</span>` : '')).join(', ') || 'nobody yet'}</dd>` : ''}
+      ${t.pendingCR ? `<dt>Status</dt><dd><span class="pill submitted">proposed${t.pendingCR !== 'draft' ? ' in ' + esc(t.pendingCR) : ' (draft)'}</span></dd>` : ''}
     </dl>${t.pass ? `<div class="pass"><b class="k">Pass criteria</b><br>${esc(t.pass)}</div>` : ''}${t.criteria ? `<div class="pass"><b class="k">Entry / exit criteria</b><br>${esc(t.criteria)}</div>` : ''}`;
     let body = '';
-    if (mode === 'pm') {
+    if (mode === 'pm' || isOwnPending(t)) {
       const opts = state.tasks.filter(x => x.id !== t.id).sort((a, b2) => cur[a.id].start - cur[b2.id].start)
         .map(x => `<option value="${x.id}" ${(t.deps || []).includes(x.id) ? 'selected' : ''}>${esc(x.milestone ? '◆ ' + x.name : x.name)}</option>`).join('');
       body = `<form data-form="task">
@@ -304,7 +323,8 @@ export function createSchedule(el, opts) {
           <label class="field"><span>Ladder step</span><input type="checkbox" name="ladder" ${t.ladder ? 'checked' : ''}></label></div>
           <label class="field"><span>Pass criteria (test steps)</span><textarea name="pass">${esc(t.pass || '')}</textarea></label>` : ''}
         <label class="field"><span>Starts after (finish-to-start)</span><select multiple name="deps">${opts}</select></label>
-        <div class="row"><button class="btn2 primary" type="submit">Save</button><button class="btn2 danger" type="button" data-act="del-task">Delete</button></div>
+        <div class="row"><button class="btn2 primary" type="submit">Save</button><button class="btn2 danger" type="button" data-act="del-task">${mode === 'pm' ? 'Delete' : 'Withdraw'}</button></div>
+        ${mode === 'lead' ? '<p class="tiny muted">This task is your proposal, so you can edit it directly until the PM decides.</p>' : ''}
       </form>`;
     } else if (mode === 'lead' && canEditTask(t)) {
       const d = ui.drafts[t.id] || {};
@@ -318,8 +338,25 @@ export function createSchedule(el, opts) {
     } else if (mode === 'lead') {
       body = `<p class="small muted">Owned by ${esc(M.personName(state, owner))}. Read-only for you.</p>`;
     }
+    if (!t.milestone && (mode === 'pm' || canEditTask(t))) body += assignHtml(t);
     return `<aside class="sch-panel" aria-label="Task details"><button class="x" data-act="close" aria-label="Close">×</button>
       <div class="k">${t.milestone ? 'Gate / milestone' : t.ladder ? 'Test-ladder step' : 'Task'}</div><h3>${esc(t.name)}</h3>${info}${body}</aside>`;
+  }
+
+  function assignHtml(t) {
+    const members = (state.members || []).filter(m => mode === 'pm' || (m.teams || []).includes(user.id) || (t.assignees || []).some(a => a.memberId === m.id));
+    const def = +state.config.reminderDaysBefore || 3;
+    const rows = members.map(m => {
+      const a = (t.assignees || []).find(x => x.memberId === m.id);
+      return `<tr><td><label><input type="checkbox" name="as-${m.id}" ${a ? 'checked' : ''}> ${esc(m.name)}</label>${!m.email ? ' <span class="tiny muted">(no email)</span>' : ''}</td>
+        <td><label class="tiny"><input type="checkbox" name="rm-${m.id}" ${a ? (a.remind ? 'checked' : '') : 'checked'}> remind</label></td>
+        <td><input type="number" min="0" name="db-${m.id}" value="${a ? a.daysBefore : def}" style="width:3.4rem" title="Days before the deadline"> <span class="tiny muted">d before</span></td></tr>`;
+    }).join('');
+    return `<form data-form="assign" style="margin-top:1rem;border-top:1px solid var(--line);padding-top:.7rem">
+      <div class="k">Assign team members</div>
+      ${members.length ? `<table class="t"><tbody>${rows}</tbody></table>
+      <p class="tiny muted">Reminders email the person before the deadline (preview: logged as "would send", Supabase email later).</p>
+      <button class="btn2 sm primary" type="submit">Save assignments</button>` : `<p class="small muted">No team members yet. Add them in ${mode === 'pm' ? 'a lead\'s team' : 'My team'} first.</p>`}</form>`;
   }
 
   // ---------- public rollup ----------
@@ -340,11 +377,11 @@ export function createSchedule(el, opts) {
       rows.push(rowHtml('l2', `<span class="id">${esc(r.id)}</span><span class="nm">${esc(r.name)}</span><span class="own">${r.pct}%</span>`,
         `<div class="sum" style="left:${X(s)}px;width:${X(e) - X(s)}px" title="${esc(r.name)}: ${M.fmt(s)} to ${M.fmtY(e)} · ${r.pct}% complete"><div class="pf" style="width:${r.pct}%"></div></div>`));
     }
-    const H = GROW + pub.rows.length * ROW;
+    const H = GROW + pub.rows.length * ui.rowH;
     let ov = pub.gates.map(g => `<div class="gl" style="left:${X(M.toDay(g.date))}px"></div>`).join('');
     const td = M.todayDay();
     if (td >= t0 && td <= t1) ov += `<div class="today" style="left:${X(td)}px"><span>today</span></div>`;
-    el.innerHTML = `<div class="sch" style="--labw:280px">
+    el.innerHTML = `<div class="sch" style="--labw:280px;--rh:${ui.rowH}px">
       <div class="sch-tools"><span class="sch-title">${esc(opts.title || 'HALO schedule')}</span>
         <span class="seg">${Object.keys(ZOOMS).map(z => `<button data-act="zoom" data-z="${z}" aria-pressed="${ui.zoom === z}">${z}</button>`).join('')}</span>
         <span class="grow"></span><span class="muted">Published ${M.fmtY(pub.at)}</span></div>
@@ -398,6 +435,15 @@ export function createSchedule(el, opts) {
         if (dur.o !== t.dur.o || dur.m !== t.dur.m || dur.p !== t.dur.p) d.dur = dur;
         if (Object.keys(d).length) ui.drafts[t.id] = d; else delete ui.drafts[t.id];
         render();
+      } else if (f.dataset.form === 'assign') {
+        const members = state.members || [];
+        const assignees = members.filter(m => fd.get('as-' + m.id) === 'on')
+          .map(m => ({ memberId: m.id, remind: fd.get('rm-' + m.id) === 'on', daysBefore: Math.max(0, +fd.get('db-' + m.id) || 0) }));
+        // keep assignees the form didn't show (e.g. another lead's member assigned by the PM)
+        const shown = new Set(members.filter(m => f.querySelector(`[name="as-${m.id}"]`)).map(m => m.id));
+        const kept = (t.assignees || []).filter(a => !shown.has(a.memberId));
+        await store.saveTask({ ...t, assignees: [...kept, ...assignees] });
+        emit('change', { type: 'assign', id: t.id });
       }
     };
     // drag / resize
@@ -429,7 +475,7 @@ export function createSchedule(el, opts) {
           const dur = e0 ? { o: Math.round(baseT.dur.o * k), m: Math.round(baseT.dur.m * k), p: Math.round(baseT.dur.p * k) } : { o: e1, m: e1, p: e1 };
           change = { dur };
         } else change = { start: M.fromDay(cur.start + days) };
-        if (mode === 'pm') { await store.saveTask({ ...t, ...change }); emit('change', { type: 'task', id: t.id }); }
+        if (mode === 'pm' || isOwnPending(t)) { await store.saveTask({ ...t, ...change }); emit('change', { type: 'task', id: t.id }); }
         else { ui.drafts[t.id] = { ...(ui.drafts[t.id] || {}), ...change }; ui.selected = t.id; render(); }
       };
       bar.addEventListener('pointermove', mv); bar.addEventListener('pointerup', up);
@@ -441,12 +487,20 @@ export function createSchedule(el, opts) {
     const cfg = state.config;
     switch (act) {
       case 'zoom': ui.zoom = ds.z; return render();
+      case 'rows': { const i = ROWS.indexOf(ui.rowH); ui.rowH = ROWS[Math.max(0, Math.min(ROWS.length - 1, (i < 0 ? 2 : i) + +ds.d))]; return render(); }
       case 'toggle': ui.expanded.has(ds.id) ? ui.expanded.delete(ds.id) : ui.expanded.add(ds.id); return render();
       case 'expand-all': state.wbs.forEach(w => ui.expanded.add(w.id)); return render();
       case 'collapse-all': ui.expanded.clear(); return render();
       case 'close': ui.selected = null; return render();
       case 'clear-preview': ui.previewCR = null; emit('preview', null); return render();
-      case 'discard': ui.drafts = {}; ui.reason = ''; ui.just = ''; return render();
+      case 'discard': {
+        ui.drafts = {}; ui.reason = ''; ui.just = '';
+        const adds = draftAdds();
+        for (const a of adds.filter(a => a.coll === 'tasks')) await store.deleteTask(a.id);
+        for (const a of adds.filter(a => a.coll === 'workPackages')) await store.deleteWorkPackage(a.id);
+        for (const a of adds.filter(a => a.coll === 'wbs')) await store.deleteWbs(a.id);
+        return adds.length ? undefined : render();
+      }
       case 'undraft': delete ui.drafts[ui.selected]; return render();
       case 'submit-cr': {
         if (!ui.reason) return alert('Pick a reason for the change.');
@@ -456,8 +510,11 @@ export function createSchedule(el, opts) {
           return { taskId, before: { start: t.start, dur: t.dur }, after: { start: after.start !== undefined ? after.start : t.start, dur: after.dur || t.dur } };
         });
         const impact = M.impactOf(state, ui.drafts, user.id);
-        const cr = await store.saveChangeRequest({ leadId: user.id, createdAt: new Date().toISOString(), state: 'submitted', changes, reason: ui.reason, justification: ui.just.trim(), impact: { gates: impact.gates, leads: impact.leads }, comment: '', decidedAt: null });
+        const adds = draftAdds();
+        const cr = await store.saveChangeRequest({ leadId: user.id, createdAt: new Date().toISOString(), state: 'submitted', changes, adds, reason: ui.reason, justification: ui.just.trim(), impact: { gates: impact.gates, leads: impact.leads }, comment: '', decidedAt: null });
         ui.drafts = {}; ui.reason = ''; ui.just = '';
+        const by = { wbs: state.wbs, workPackages: state.workPackages, tasks: state.tasks };
+        for (const a of adds) { const rec = by[a.coll].find(x => x.id === a.id); if (rec) await store.save(a.coll, { ...rec, pendingCR: cr.id }); }
         emit('cr', cr);
         return;
       }
@@ -477,14 +534,14 @@ export function createSchedule(el, opts) {
         const n = kids.reduce((m, w) => Math.max(m, +w.id.split('.').pop()), 0) + 1;
         const name = prompt(`New element under ${parent.id} ${parent.name}`, ''); if (!name) return;
         const id = parent.id + '.' + n;
-        await store.saveWbs({ id, name, parent: parent.id, level: parent.level + 1, ...(parent.level === 1 ? { owner: 'pm', charter: blankCharter() } : {}) });
+        await store.saveWbs({ id, name, parent: parent.id, level: parent.level + 1, ...(parent.level === 1 ? { owner: 'pm', charter: blankCharter() } : {}), ...pendFlags() });
         ui.expanded.add(parent.id); return emit('change', { type: 'wbs' });
       }
       case 'add-wp': {
         const name = prompt('Work package name (component × phase)', ''); if (!name) return;
         let phase = (prompt('Phase: design, build, test or integrate', 'build') || 'build').trim().toLowerCase();
         if (!M.PHASES.includes(phase)) phase = 'build';
-        await store.saveWorkPackage({ wbsId: ds.id, phase, name });
+        await store.saveWorkPackage({ wbsId: ds.id, phase, name, ...pendFlags() });
         ui.expanded.add(ds.id); return emit('change', { type: 'wp' });
       }
       case 'ren-el': {
@@ -510,13 +567,14 @@ export function createSchedule(el, opts) {
       case 'add-task': {
         const ts = state.tasks.filter(t => t.wpId === ds.id);
         const last = ts[ts.length - 1];
-        const t = await store.saveTask({ wpId: ds.id, name: 'New task', start: last ? null : cfg.projectStart, dur: { o: 7, m: 10, p: 16 }, deps: last ? [last.id] : [], status: 'not_started', pct: 0, ladder: false, pass: '', milestone: false });
+        const t = await store.saveTask({ wpId: ds.id, name: 'New task', start: last ? null : M.fromDay(Math.max(M.todayDay(), M.toDay(cfg.projectStart))), dur: { o: 7, m: 10, p: 16 }, deps: last ? [last.id] : [], status: 'not_started', pct: 0, ladder: false, pass: '', milestone: false, assignees: [], ...pendFlags() });
         ui.selected = t.id; return emit('change', { type: 'task' });
       }
     }
   }
 
   // ---------- utils ----------
+  function pendFlags() { return mode === 'lead' ? { pendingCR: 'draft', draftBy: user.id } : {}; }
   function emit(ev, data) { (listeners[ev] || []).forEach(f => f(data)); }
   function nameOf(id) { const t = state.tasks.find(x => x.id === id); return t ? t.name : id; }
   function gateLabel(id) { const t = state.tasks.find(x => x.id === id); return t ? (t.gateType === 'MS' ? t.name : t.gateType + ' ' + t.name.split(' ')[0]) : id; }
@@ -540,6 +598,15 @@ export function createSchedule(el, opts) {
   };
 }
 
+/** Drafted additions are private to the lead drafting them until submitted. */
+function hideOthersDrafts(s, user) {
+  const hide = x => x.pendingCR === 'draft' && (!user || x.draftBy !== user.id);
+  const gone = new Set(s.tasks.filter(hide).map(t => t.id));
+  s.wbs = s.wbs.filter(x => !hide(x));
+  s.workPackages = s.workPackages.filter(x => !hide(x));
+  s.tasks = s.tasks.filter(x => !hide(x)).map(t => ({ ...t, deps: (t.deps || []).filter(d => !gone.has(d)) }));
+  return s;
+}
 export function blankCharter() { return { scope: '', deliverables: '', acceptance: '', interfaces: '', version: 1, signedLead: null, signedPM: null }; }
 function monthStart(day) { const d = new Date(day * 86400000); return Math.round(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) / 86400000); }
 function groupBy(arr, f) { const o = {}; for (const x of arr) (o[f(x)] = o[f(x)] || []).push(x); return o; }

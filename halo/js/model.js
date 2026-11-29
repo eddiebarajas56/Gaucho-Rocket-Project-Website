@@ -141,6 +141,30 @@ export function scheduleFromInputs(tasks, inputs, patch = {}, projectStart) {
   return computeSchedule(ts, patch, projectStart);
 }
 
+/** Reminder schedule for every assignment with remind on (Siegel 13.6: write it down, send it out). */
+export function reminderPlan(state) {
+  const cur = computeSchedule(state.tasks, {}, state.config.projectStart);
+  const out = [];
+  for (const t of state.tasks) {
+    if (t.milestone || t.status === 'done' || t.pendingCR) continue;
+    for (const a of t.assignees || []) {
+      if (!a.remind) continue;
+      const m = (state.members || []).find(x => x.id === a.memberId);
+      if (!m) continue;
+      const due = cur[t.id].end;
+      out.push({ key: `${t.id}|${m.id}|${fromDay(due)}`, taskId: t.id, memberId: m.id, to: m.email, name: m.name, task: t.name, due, sendOn: due - (+a.daysBefore || 0) });
+    }
+  }
+  return out.sort((x, y) => x.sendOn - y.sendOn);
+}
+export function dueReminders(state, today = todayDay()) {
+  const sent = new Set((state.outbox || []).map(e => e.key));
+  return reminderPlan(state).filter(r => r.sendOn <= today && r.due >= today && !sent.has(r.key));
+}
+export function memberTasks(state, memberId) {
+  return state.tasks.filter(t => (t.assignees || []).some(a => a.memberId === memberId));
+}
+
 export const PHASES = ['design', 'build', 'test', 'integrate'];
 export const REASONS = { design: 'Design change', supplier: 'Supplier / lead time', test: 'Test result', people: 'People / availability', scope: 'Scope change', other: 'Other' };
 export const STATUS = { not_started: 'Not started', in_progress: 'In progress', on_track: 'On track', at_risk: 'At risk', done: 'Done' };

@@ -1,4 +1,4 @@
-import { store, M, topbar, esc, toast, requireUser, decideCR, newBaseline, publishLatest, crSummary, impactHtml, gateName } from './common.js';
+import { store, M, topbar, esc, toast, requireUser, decideCR, newBaseline, publishLatest, crSummary, impactHtml, gateName, runReminders } from './common.js';
 import { createSchedule } from './schedule.js';
 
 const user = await requireUser('pm');
@@ -9,12 +9,15 @@ app.innerHTML = `<main class="hx-main">
   <p class="hx-sub">Review cycle, change requests, check-ins and the full editable plan. Leads propose; you decide in writing (Siegel 13.6).</p>
   <div id="kpis"></div>
   <div class="grid g-side"><div id="inbox"></div><div id="digest"></div></div>
+  <div id="org" style="margin-top:1rem"></div>
   <div class="grid g2" style="margin-top:1rem"><div id="publish"></div><div id="report"></div></div>
   <div id="sched" style="margin:1rem 0"></div>
   <div class="grid g2"><div id="decisions"></div><div id="settings"></div></div>
   <div class="grid g3" style="margin-top:1rem" id="later"></div>
 </main>`;
 
+await runReminders();
+let orgSel = null;
 const sched = createSchedule(document.getElementById('sched'), { mode: 'pm', user, store, title: 'Program schedule (editable)' });
 let previewing = null;
 sched.on('preview', id => { previewing = id; render(); });
@@ -70,6 +73,28 @@ async function render() {
     }).join('')}</tbody></table>
     <p class="tiny muted">Missed check-ins are flagged here. Email / Discord nudges are a placeholder for now.</p></div>`;
 
+  // Org chart (Siegel 6.3: org chart = people; the WBS = work)
+  const members = s.members || [];
+  const pmP = s.people.find(p => p.role === 'pm');
+  const box = (id, cls, name, sub, extra = '') => `<button class="ob ${cls}${orgSel === id ? ' sel' : ''}" data-person="${id}">${extra}<b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
+  const leadCols = leads.map(l => {
+    const team = members.filter(m => (m.teams || []).includes(l.id)).sort((a, b) => a.name.localeCompare(b.name));
+    return `<li>${box(l.id, 'lead', l.name, M.ownedL2(s, l.id).map(e => e.name.replace(' (engine)', '')).join(' + ') || 'no L2 yet')}
+      ${team.length ? `<ul class="org-mem">${team.map(m => `<li>${box(m.id, 'mem', m.name, m.description ? m.description.split(/[.;]/)[0] : '', '')}${(m.teams || []).length > 1 ? '' : ''}</li>`).join('')}</ul>` : '<p class="tiny muted" style="margin-top:.6rem">no members yet</p>'}</li>`;
+  }).join('');
+  document.getElementById('org').innerHTML = `<div class="card"><h2>Org chart <span class="grow"></span><span class="tiny muted">${leads.length} leads · ${members.length} members · built from the leads' team lists · click anyone</span></h2>
+    <div class="org-wrap"><ul class="org"><li>${box(pmP.id, 'pm', pmP.name, pmP.title || 'PM')}<ul class="org-leads">${leadCols}</ul></li></ul></div>
+    <div id="org-detail">${orgSel ? personDetail(s, orgSel, cur) : '<p class="small muted org-detail">Click a person to see what is assigned to them. People on more than one team appear under each lead and light up together.</p>'}</div></div>`;
+  // badge multi-team members
+  document.querySelectorAll('#org .ob.mem').forEach(b => {
+    const m = members.find(x => x.id === b.dataset.person);
+    if (m && (m.teams || []).length > 1) b.insertAdjacentHTML('beforeend', `<span class="multi">${m.teams.length} teams</span>`);
+  });
+
+  // Reminder outbox
+  const plan = M.reminderPlan(s).filter(r => r.sendOn <= today + 14);
+  const sentKeys = new Set((s.outbox || []).map(e => e.key));
+
   // Publish
   const pubGates = s.published ? Object.fromEntries(s.published.gates.map(g => [g.id, g.date])) : {};
   document.getElementById('publish').innerHTML = `<div class="card"><h2>Baseline & publish</h2>
@@ -114,6 +139,7 @@ async function render() {
       <label class="field"><span>Review cycle starts</span><input type="date" name="cycleStart" value="${s.config.cycleStart}"></label>
       <label class="field"><span>Schedule window start</span><input type="date" name="projectStart" value="${s.config.projectStart}"></label>
       <label class="field"><span>Schedule window end</span><input type="date" name="projectEnd" value="${s.config.projectEnd}"></label>
+      <label class="field"><span>Default reminder (days before deadline)</span><input type="number" min="0" name="reminderDaysBefore" value="${s.config.reminderDaysBefore ?? 3}"></label>
     </div><button class="btn2 sm primary">Save settings</button></form>
     <h3 class="card-h" style="margin-top:1rem">Lead roster</h3>
     <table class="t"><thead><tr><th>Name</th><th>Username</th><th></th></tr></thead><tbody>
@@ -132,12 +158,43 @@ async function render() {
   document.getElementById('later').innerHTML = ['Notifications|Email / Discord nudges when a check-in is due, a CR is decided, or an approved change moves your tasks.',
     'Risk register|Likelihood and impact scored separately, triggers with threshold + lead time, mitigations released from PM reserve (Siegel ch 9).',
     'Real sign-in|Supabase email + password auth with roles enforced by row rules. This preview uses fake demo passwords.']
-    .map(x => { const [h, p] = x.split('|'); return `<div class="card placeholder"><span class="tag">Placeholder</span><h2>${h}</h2><p class="small">${p}</p></div>`; }).join('');
+    .map(x => { const [h, p] = x.split('|'); return `<div class="card placeholder"><span class="tag">Placeholder</span><h2>${h}</h2><p class="small">${p}</p></div>`; }).join('')
+    + `<div class="card" style="grid-column:1/-1"><h2>Reminder outbox <span class="pill returned">would send</span><span class="grow"></span><span class="tiny muted">Supabase email later · default ${s.config.reminderDaysBefore} d before</span></h2>
+      <div class="grid g2"><div><p class="k">Sent today or earlier (logged, not emailed)</p><ul class="list">${[...(s.outbox || [])].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8).map(e => `<li class="small"><b class="ui">${esc(e.subject)}</b><br><span class="muted">to ${esc(e.to)} · ${M.fmt(e.at)}</span></li>`).join('') || '<li class="muted small">Nothing yet.</li>'}</ul></div>
+      <div><p class="k">Scheduled, next 2 weeks</p><table class="t"><tbody>${plan.filter(r => !sentKeys.has(r.key)).map(r => `<tr><td class="small">${esc(r.task)}</td><td class="small">${esc(r.name)}</td><td class="small">${M.fmt(r.sendOn)}</td></tr>`).join('') || '<tr><td class="muted small">Nothing scheduled.</td></tr>'}</tbody></table></div></div></div>`;
 
   wire(s, ch);
 }
 
+function personDetail(s, id, cur) {
+  const today = M.todayDay();
+  const row = t => { const o = M.ownerOfTask(s, t); return `<tr><td><b class="ui small">${esc(t.name)}</b>${t.pendingCR ? ' <span class="pill submitted">proposed</span>' : ''}</td><td class="small">${esc(M.taskWbs(s, t))}</td><td class="small">${esc(M.personName(s, o))}</td><td class="small">${M.fmt(cur[t.id].end)}${t.status !== 'done' && cur[t.id].end < today ? ' <b style="color:var(--risk)">late</b>' : ''}</td><td><span class="pill ${t.status}">${M.STATUS[t.status] || t.status}</span></td>`; };
+  const m = (s.members || []).find(x => x.id === id);
+  if (m) {
+    const ts = M.memberTasks(s, m.id).sort((a, b) => cur[a.id].end - cur[b.id].end);
+    return `<div class="org-detail"><div class="row"><h3 class="card-h" style="margin:0">${esc(m.name)}</h3><span class="tiny muted">member of ${(m.teams || []).map(t => esc(M.personName(s, t))).join(', ')}'s team${(m.teams || []).length > 1 ? 's' : ''}</span></div>
+      <p class="small">${esc(m.description || '')}</p><p class="tiny muted">${esc(m.email || 'no email')}${m.phone ? ' · ' + esc(m.phone) : ''}</p>
+      ${ts.length ? `<table class="t"><thead><tr><th>Assigned task</th><th>WBS</th><th>Lead</th><th>Due</th><th>Status</th><th>Reminder</th></tr></thead><tbody>${ts.map(t => { const a = t.assignees.find(x => x.memberId === m.id); return row(t) + `<td class="small">${a.remind ? a.daysBefore + ' d before' : 'off'}</td></tr>`; }).join('')}</tbody></table>` : '<p class="small muted">Nothing assigned yet.</p>'}</div>`;
+  }
+  const p = s.people.find(x => x.id === id);
+  if (!p) return '';
+  const l2 = M.ownedL2(s, p.id);
+  const ts = s.tasks.filter(t => !t.milestone && M.ownerOfTask(s, t) === p.id && t.status !== 'done').sort((a, b) => cur[a.id].end - cur[b.id].end);
+  const team = (s.members || []).filter(m => (m.teams || []).includes(p.id));
+  const unassigned = ts.filter(t => !(t.assignees || []).length && cur[t.id].start <= today + 30).length;
+  return `<div class="org-detail"><div class="row"><h3 class="card-h" style="margin:0">${esc(p.name)}</h3><span class="tiny muted">${esc(p.title || p.role)}</span></div>
+    <p class="small">Owns ${l2.map(e => `<b>${e.id}</b> ${esc(e.name)}`).join(', ') || 'no L2 items'}${p.role === 'lead' ? ` · team of ${team.length}` : ''}${unassigned ? ` · <b style="color:var(--risk)">${unassigned} task${unassigned > 1 ? 's' : ''} starting within 30 days with nobody assigned</b>` : ''}</p>
+    <table class="t"><thead><tr><th>Open task</th><th>WBS</th><th>Lead</th><th>Due</th><th>Status</th><th>Assigned</th></tr></thead><tbody>
+    ${ts.slice(0, 12).map(t => row(t) + `<td class="small">${(t.assignees || []).map(a => esc((s.members || []).find(m => m.id === a.memberId)?.name || '?')).join(', ') || '<span class="muted">nobody</span>'}</td></tr>`).join('')}</tbody></table>
+    ${ts.length > 12 ? `<p class="tiny muted">+ ${ts.length - 12} more later in the plan</p>` : ''}</div>`;
+}
+
 function wire(s, ch) {
+  document.querySelectorAll('#org [data-person]').forEach(b => {
+    b.onclick = () => { orgSel = orgSel === b.dataset.person ? null : b.dataset.person; render(); };
+    b.onmouseenter = () => document.querySelectorAll(`#org [data-person="${b.dataset.person}"]`).forEach(x => x.classList.add('hl'));
+    b.onmouseleave = () => document.querySelectorAll('#org .hl').forEach(x => x.classList.remove('hl'));
+  });
   document.querySelectorAll('[data-prev]').forEach(b => b.onclick = () => { previewing = previewing === b.dataset.prev ? null : b.dataset.prev; sched.preview(previewing); render(); });
   document.querySelectorAll('[data-dec]').forEach(b => b.onclick = async () => {
     const id = b.dataset.id, dec = b.dataset.dec;
@@ -163,7 +220,7 @@ function wire(s, ch) {
   };
   document.getElementById('cfgf').onsubmit = async e => {
     e.preventDefault(); const fd = new FormData(e.target);
-    await store.setConfig({ reviewCycleDays: +fd.get('reviewCycleDays'), checkinIntervalDays: +fd.get('checkinIntervalDays'), slipThresholdDays: +fd.get('slipThresholdDays'), cycleStart: fd.get('cycleStart'), projectStart: fd.get('projectStart'), projectEnd: fd.get('projectEnd') });
+    await store.setConfig({ reviewCycleDays: +fd.get('reviewCycleDays'), checkinIntervalDays: +fd.get('checkinIntervalDays'), slipThresholdDays: +fd.get('slipThresholdDays'), cycleStart: fd.get('cycleStart'), reminderDaysBefore: +fd.get('reminderDaysBefore'), projectStart: fd.get('projectStart'), projectEnd: fd.get('projectEnd') });
     sched.refresh(); toast('Settings saved');
   };
   document.querySelectorAll('[data-pname]').forEach(i => i.onchange = async () => { const p = s.people.find(x => x.id === i.dataset.pname); await store.savePerson({ ...p, name: i.value }); });

@@ -3,14 +3,14 @@
 // functions for Supabase calls (one table per collection, auth via supabase.auth)
 // and keep the same exported async API. Nothing else in /halo/ touches storage.
 //
-// Collections: people, wbs, workPackages, tasks, checkins, changeRequests, baselines, decisions
+// Collections: people, members, wbs, workPackages, tasks, checkins, changeRequests, baselines, decisions, outbox
 // Singletons:  config, published
 import { buildSeed } from './seed.js';
 
 const KEY = 'halo.pm.v1';
 const SESSION = 'halo.session.v1';
-const COLLECTIONS = ['people', 'wbs', 'workPackages', 'tasks', 'checkins', 'changeRequests', 'baselines', 'decisions'];
-const PREFIX = { people: 'P', wbs: 'W', workPackages: 'wp', tasks: 'T', checkins: 'CK', changeRequests: 'CR', baselines: 'B', decisions: 'D' };
+const COLLECTIONS = ['people', 'members', 'wbs', 'workPackages', 'tasks', 'checkins', 'changeRequests', 'baselines', 'decisions', 'outbox'];
+const PREFIX = { members: 'M', outbox: 'E', people: 'P', wbs: 'W', workPackages: 'wp', tasks: 'T', checkins: 'CK', changeRequests: 'CR', baselines: 'B', decisions: 'D' };
 
 let cache = null;
 const subs = new Set();
@@ -20,10 +20,22 @@ const clone = o => (o == null ? o : JSON.parse(JSON.stringify(o)));
 function db() {
   if (!cache) {
     const raw = localStorage.getItem(KEY);
-    cache = raw ? JSON.parse(raw) : buildSeed();
-    if (!raw) persist(false);
+    cache = raw ? migrate(JSON.parse(raw)) : buildSeed();
+    persist(false);
   }
   return cache;
+}
+// v1 -> v2: team members, task assignees, reminder outbox.
+function migrate(d) {
+  if ((d.schemaVersion || 1) >= 2) return d;
+  const seed = buildSeed();
+  d.members = d.members || seed.members;
+  d.outbox = d.outbox || [];
+  const byId = new Map(seed.tasks.map(t => [t.id, t]));
+  d.tasks.forEach(t => { if (!t.assignees) t.assignees = byId.get(t.id)?.assignees || []; });
+  if (d.config.reminderDaysBefore == null) d.config.reminderDaysBefore = 3;
+  d.schemaVersion = 2;
+  return d;
 }
 function persist(notify = true) {
   localStorage.setItem(KEY, JSON.stringify(cache));
@@ -55,9 +67,10 @@ export async function reset() { cache = buildSeed(); persist(); }
 export async function exportJSON() { return JSON.stringify(db(), null, 2); }
 export async function importJSON(text) {
   const data = JSON.parse(text);
-  for (const c of COLLECTIONS) if (!Array.isArray(data[c])) throw new Error('Missing collection: ' + c);
+  for (const c of ['people', 'wbs', 'workPackages', 'tasks']) if (!Array.isArray(data[c])) throw new Error('Missing collection: ' + c);
   if (!data.config) throw new Error('Missing config');
-  cache = data; persist();
+  for (const c of COLLECTIONS) if (!Array.isArray(data[c])) data[c] = [];
+  cache = migrate(data); persist();
 }
 
 // ---- generic collections ----------------------------------------------------
@@ -120,6 +133,22 @@ export const addBaseline = b => save('baselines', { ...b, id: b.id || 'B-v' + b.
 export const addDecision = dcn => save('decisions', { at: new Date().toISOString(), ...dcn });
 export const savePerson = p => save('people', p);
 export const deletePerson = id => remove('people', id);
+
+export const saveMember = m => save('members', m);
+export const deleteMember = async id => {
+  const d = db();
+  d.members = d.members.filter(m => m.id !== id);
+  d.tasks.forEach(t => { t.assignees = (t.assignees || []).filter(a => a.memberId !== id); });
+  persist();
+};
+
+// ---- email (reminders) ------------------------------------------------------
+// Preview: nothing leaves the browser; the message is logged to `outbox` as "would send".
+// Supabase swap: insert into an `outbox` table and let an Edge Function send it, e.g.
+//   await supabase.functions.invoke('send-reminder', { body: msg })
+export async function sendEmail(msg) {
+  return save('outbox', { ...msg, status: 'would_send', at: new Date().toISOString() });
+}
 
 // ---- singletons -------------------------------------------------------------
 export async function getConfig() { return clone(db().config); }

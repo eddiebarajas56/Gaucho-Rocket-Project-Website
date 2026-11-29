@@ -1,16 +1,18 @@
-import { store, M, topbar, esc, toast, requireUser, submitCheckin, crSummary, impactHtml, gateName } from './common.js';
+import { store, M, topbar, esc, toast, requireUser, submitCheckin, crSummary, impactHtml, gateName, runReminders } from './common.js';
 import { createSchedule } from './schedule.js';
 
 const user = await requireUser('lead');
 topbar(user, 'lead.html');
 const app = document.getElementById('app');
 app.innerHTML = `<main class="hx-main"><div id="top"></div><div id="checkin"></div>
-  <div id="sched" style="margin:1rem 0"></div><div id="bottom"></div></main>`;
+  <div id="sched" style="margin:1rem 0"></div><div id="team" style="margin-bottom:1rem"></div><div id="bottom"></div></main>`;
+await runReminders();
 
 const sched = createSchedule(document.getElementById('sched'), { mode: 'lead', user, store, title: 'My part of the schedule' });
 sched.on('cr', cr => toast(`${cr.id} sent to the PM for review`));
 
 let showCheckin = false;
+let editing = null; // member id being edited, or 'new'
 async function render() {
   const s = await store.snapshot();
   const me = s.people.find(p => p.id === user.id);
@@ -92,6 +94,40 @@ async function render() {
     document.getElementById('ck-cancel').onclick = () => { showCheckin = false; render(); };
   }
 
+  // team
+  const team = (s.members || []).filter(m => (m.teams || []).includes(user.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const others = (s.members || []).filter(m => !(m.teams || []).includes(user.id));
+  const plan = M.reminderPlan(s).filter(r => team.some(m => m.id === r.memberId) && r.sendOn <= today + 14);
+  const sentMine = (s.outbox || []).filter(e => team.some(m => m.id === e.memberId)).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 6);
+  const sent = new Set((s.outbox || []).map(e => e.key));
+  const form = m => `<form class="member" data-mform="${m ? m.id : 'new'}">
+      <div class="grid g2" style="gap:.2rem .8rem">
+      <label class="field"><span>Name</span><input type="text" name="name" required value="${esc(m?.name || '')}"></label>
+      <label class="field"><span>Email</span><input type="text" name="email" value="${esc(m?.email || '')}" placeholder="for reminders"></label>
+      <label class="field"><span>Phone</span><input type="text" name="phone" value="${esc(m?.phone || '')}"></label>
+      <label class="field"><span>Description</span><input type="text" name="description" value="${esc(m?.description || '')}" placeholder="role, skills, availability"></label></div>
+      <div class="row"><button class="btn2 sm primary">${m ? 'Save' : 'Add to my team'}</button><button class="btn2 sm" type="button" data-mcancel>Cancel</button></div></form>`;
+  document.getElementById('team').innerHTML = `<div class="grid g-side">
+    <div class="card"><h2>My team <span class="pill returned">${team.length}</span><span class="grow"></span><button class="btn2 sm primary" data-madd>+ Add member</button></h2>
+      <p class="small muted">Internal profiles for your subteam (no logins). The PM sees them on the org chart. Assign people to tasks by clicking a bar in your schedule.</p>
+      ${editing === 'new' ? form(null) : ''}
+      ${team.map(m => editing === m.id ? form(m) : `<div class="member"><div class="row"><b>${esc(m.name)}</b>
+          ${(m.teams || []).filter(t => t !== user.id).map(t => `<span class="pill returned">also ${esc(M.personName(s, t))}</span>`).join(' ')}
+          <span class="grow"></span><button class="btn2 sm" data-medit="${m.id}">Edit</button><button class="btn2 sm danger" data-mrm="${m.id}">Remove</button></div>
+        ${m.description ? `<div class="d">${esc(m.description)}</div>` : ''}
+        <div class="tiny muted">${m.email ? esc(m.email) : 'no email (no reminders)'}${m.phone ? ' · ' + esc(m.phone) : ''}</div>
+        ${(() => { const ts = M.memberTasks(s, m.id).filter(t => !t.milestone); return ts.length ? `<ul class="tasks">${ts.map(t => { const a = t.assignees.find(x => x.memberId === m.id); return `<li><a href="#sched" data-sel="${t.id}">${esc(t.name)}</a> · due ${M.fmt(cur[t.id].end)} · ${a.remind ? `remind ${a.daysBefore} d before` : 'no reminder'}${t.status === 'done' ? ' · ✓' : ''}</li>`; }).join('')}</ul>` : '<div class="tiny muted">No tasks assigned yet.</div>'; })()}
+      </div>`).join('')}
+      ${others.length ? `<div class="row" style="margin-top:.5rem"><select id="mexisting"><option value="">Add someone from another team…</option>${others.map(m => `<option value="${m.id}">${esc(m.name)} (${(m.teams || []).map(t => esc(M.personName(s, t))).join(', ')})</option>`).join('')}</select><button class="btn2 sm" id="mexadd">Add</button></div>` : ''}
+    </div>
+    <div class="card"><h2>Reminders <span class="grow"></span><span class="tiny muted">default ${s.config.reminderDaysBefore} d before</span></h2>
+      <p class="small muted">Email reminders for assigned tasks. In this preview nothing is sent: each one is logged as "would send" (Supabase email later).</p>
+      <table class="t"><thead><tr><th>Next 2 weeks</th><th>To</th><th>Send</th></tr></thead><tbody>
+      ${plan.map(r => `<tr><td class="small">${esc(r.task)} <span class="tiny muted">due ${M.fmt(r.due)}</span></td><td class="small">${esc(r.name)}${r.to ? '' : ' <span class="tiny muted">(no email)</span>'}</td><td class="small">${sent.has(r.key) ? '<span class="pill on_track">would send ✓</span>' : M.fmt(Math.max(r.sendOn, today))}</td></tr>`).join('') || '<tr><td colspan="3" class="muted small">Nothing scheduled.</td></tr>'}
+      </tbody></table>
+      ${sentMine.length ? `<p class="k" style="margin-top:.7rem">Would-send log</p><ul class="list">${sentMine.map(e => `<li class="small"><b class="ui">${esc(e.subject)}</b><br><span class="muted">to ${esc(e.to)} · ${M.fmt(e.at)}</span></li>`).join('')}</ul>` : ''}
+    </div></div>`;
+
   // history
   const myCk = s.checkins.filter(c => c.leadId === user.id).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8);
   const myCr = s.changeRequests.filter(c => c.leadId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -111,6 +147,34 @@ async function render() {
     toast('Charter signed');
   });
   document.querySelectorAll('[data-sel]').forEach(a => a.onclick = () => sched.select(a.dataset.sel));
+  const madd = document.querySelector('[data-madd]'); if (madd) madd.onclick = () => { editing = 'new'; render(); };
+  document.querySelectorAll('[data-medit]').forEach(b => b.onclick = () => { editing = b.dataset.medit; render(); });
+  document.querySelectorAll('[data-mcancel]').forEach(b => b.onclick = () => { editing = null; render(); });
+  document.querySelectorAll('[data-mform]').forEach(f => f.onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(f), id = f.dataset.mform;
+    const prev = id === 'new' ? { teams: [user.id] } : s.members.find(m => m.id === id);
+    editing = null;
+    await store.saveMember({ ...prev, name: fd.get('name').trim(), email: fd.get('email').trim(), phone: fd.get('phone').trim(), description: fd.get('description').trim(), createdBy: prev.createdBy || user.id });
+    toast(id === 'new' ? 'Added to your team' : 'Profile saved');
+  });
+  document.querySelectorAll('[data-mrm]').forEach(b => b.onclick = async () => {
+    const m = s.members.find(x => x.id === b.dataset.mrm);
+    const rest = (m.teams || []).filter(t => t !== user.id);
+    if (!confirm(rest.length ? `Remove ${m.name} from your team? They stay on ${rest.map(t => M.personName(s, t)).join(', ')}'s team.` : `Remove ${m.name}? Their profile and task assignments are deleted.`)) return;
+    if (rest.length) {
+      await store.saveMember({ ...m, teams: rest });
+      for (const t of s.tasks.filter(t => M.ownerOfTask(s, t) === user.id && (t.assignees || []).some(a => a.memberId === m.id)))
+        await store.saveTask({ ...t, assignees: t.assignees.filter(a => a.memberId !== m.id) });
+    } else await store.deleteMember(m.id);
+  });
+  const mex = document.getElementById('mexadd');
+  if (mex) mex.onclick = async () => {
+    const id = document.getElementById('mexisting').value; if (!id) return;
+    const m = s.members.find(x => x.id === id);
+    await store.saveMember({ ...m, teams: [...new Set([...(m.teams || []), user.id])] });
+    toast(`${m.name} added to your team`);
+  };
 }
 function nameOf(s, id) { const t = s.tasks.find(x => x.id === id); return t ? t.name : id; }
 void gateName;
