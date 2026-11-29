@@ -536,3 +536,8 @@ footer li a:hover{color:var(--ink);text-decoration:underline;text-decoration-col
   .lt-card__name{font-size:1.35rem}
   .lt-card__head{padding-right:1.5rem}
 }
+
+/* HALO team tool sign-in link (end of main nav) */
+.nav ul li.nav-signin a{border:1.5px solid var(--gold);padding:.3rem .8rem;color:inherit}
+.nav ul li.nav-signin a:hover{background:var(--gold);color:var(--night)}
+@media(max-width:820px){.nav ul li.nav-signin{display:block}}
