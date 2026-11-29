@@ -534,7 +534,7 @@ export function createSchedule(el, opts) {
         const n = kids.reduce((m, w) => Math.max(m, +w.id.split('.').pop()), 0) + 1;
         const name = prompt(`New element under ${parent.id} ${parent.name}`, ''); if (!name) return;
         const id = parent.id + '.' + n;
-        await store.saveWbs({ id, name, parent: parent.id, level: parent.level + 1, ...(parent.level === 1 ? { owner: 'pm', charter: blankCharter() } : {}), ...pendFlags() });
+        await store.saveWbs({ id, name, parent: parent.id, level: parent.level + 1, ...(parent.level === 1 ? { owner: null, charter: blankCharter() } : {}), ...pendFlags() });
         ui.expanded.add(parent.id); return emit('change', { type: 'wbs' });
       }
       case 'add-wp': {

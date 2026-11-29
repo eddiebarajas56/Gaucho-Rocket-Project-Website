@@ -7,7 +7,10 @@ export const $ = (sel, root = document) => root.querySelector(sel);
 
 export async function requireUser(role) {
   const u = await store.currentUser();
-  if (!u || (role && u.role !== role)) { location.href = 'index.html'; throw new Error('redirect'); }
+  const go = h => { location.href = h; throw new Error('redirect'); };
+  if (!u || !u.active) go('index.html');
+  if (!u.password_set) go('set-password.html');
+  if (role && u.role !== role) go(u.role === 'pm' ? 'pm.html' : 'lead.html');
   return u;
 }
 
@@ -18,13 +21,17 @@ export function topbar(user, active) {
   const bar = document.createElement('header');
   bar.className = 'hx-bar';
   bar.innerHTML = `<a class="brand" href="../halo.html" title="Back to the Halo page"><img src="../images/logo1_vert_UCSB_white.png" alt="Gaucho Rocket Project">HALO</a>
-    <span class="demo-flag">Local preview</span>
     <nav>${links.map(([h, l]) => `<a href="${h}" ${active === h ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
     <span class="who">${user ? `signed in as <b>${esc(user.name)}</b> <button id="signout">Sign out</button>` : ''}</span>`;
   document.body.prepend(bar);
   const so = bar.querySelector('#signout');
   if (so) so.onclick = async () => { await store.signOut(); location.href = 'index.html'; };
 }
+
+window.addEventListener('unhandledrejection', e => {
+  const m = e.reason && e.reason.message;
+  if (m && m !== 'redirect') toast('Could not save: ' + m);
+});
 
 export function toast(msg) {
   const t = document.createElement('div');

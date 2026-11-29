@@ -51,10 +51,10 @@ export function taskWbs(state, task) {
 export function ownerOfTask(state, task) {
   const l2 = l2Of(taskWbs(state, task));
   const el = state.wbs.find(w => w.id === l2);
-  return el ? el.owner : 'pm';
+  return el && el.owner ? el.owner : null;
 }
 export function ownedL2(state, personId) { return state.wbs.filter(w => w.level === 2 && w.owner === personId); }
-export function personName(state, id) { const p = state.people.find(x => x.id === id); return p ? p.name : id; }
+export function personName(state, id) { if (!id) return 'Unassigned'; const p = state.people.find(x => x.id === id); return p ? p.name : 'Former lead'; }
 
 export function crPatch(crs) {
   const patch = {};
