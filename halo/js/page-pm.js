@@ -27,7 +27,7 @@ async function render() {
   const s = await store.snapshot();
   const today = M.todayDay();
   const cur = M.computeSchedule(s.tasks, {}, s.config.projectStart);
-  const leads = s.people.filter(p => p.role === 'lead');
+  const leads = s.people.filter(p => p.role === 'lead' && p.active !== false);
   const cks = leads.map(l => ({ l, ...M.checkinStatus(s, l.id, today) }));
   const pending = s.changeRequests.filter(c => c.state === 'submitted');
   const slips = M.baselineGateSlips(s).filter(g => g.slip);
@@ -40,8 +40,8 @@ async function render() {
     <div class="kpi good"><b>${cks.filter(c => !c.due).length} / ${leads.length}</b><span>leads checked in (every ${s.config.checkinIntervalDays} d)</span></div>
     <div class="kpi ${cks.some(c => c.due) ? 'warn' : ''}"><b>${cks.filter(c => c.due).length}</b><span>check-ins due or missed</span></div>
     <div class="kpi gold"><b>${pending.length}</b><span>change requests pending</span></div>
-    <div class="kpi ${slips.length ? 'warn' : 'good'}"><b>${slips.length}</b><span>gates moved vs baseline v${latest?.version}${slips.length ? ': ' + slips.map(g => `${esc(g.type === 'MS' ? 'hop' : g.type)} ${g.slip > 0 ? '+' : ''}${g.slip}d`).join(', ') : ''}</span></div>
-    <div class="kpi ${latest && latest.version > pubV ? 'gold' : 'good'}"><b>v${pubV} → v${latest?.version}</b><span>${latest && latest.version > pubV ? 'unpublished baseline' : 'public is up to date'}</span></div></div>`;
+    <div class="kpi ${slips.length ? 'warn' : 'good'}"><b>${slips.length}</b><span>gates moved vs baseline${latest ? ' v' + latest.version : ' (none yet)'}${slips.length ? ': ' + slips.map(g => `${esc(g.type === 'MS' ? 'hop' : g.type)} ${g.slip > 0 ? '+' : ''}${g.slip}d`).join(', ') : ''}</span></div>
+    <div class="kpi ${latest && latest.version > pubV ? 'gold' : 'good'}"><b>v${pubV} → v${latest ? latest.version : 0}</b><span>${!latest ? 'no baseline yet' : latest.version > pubV ? 'unpublished baseline' : 'public is up to date'}</span></div></div>`;
 
   // CR inbox
   const decided = s.changeRequests.filter(c => c.state !== 'submitted').sort((a, b) => (b.decidedAt || '').localeCompare(a.decidedAt || '')).slice(0, 5);
@@ -75,7 +75,7 @@ async function render() {
 
   // Org chart (Siegel 6.3: org chart = people; the WBS = work)
   const members = s.members || [];
-  const pmP = s.people.find(p => p.role === 'pm');
+  const pmP = s.people.find(p => p.id === user.id) || user;
   const box = (id, cls, name, sub, extra = '') => `<button class="ob ${cls}${orgSel === id ? ' sel' : ''}" data-person="${id}">${extra}<b>${esc(name)}</b><span>${esc(sub)}</span></button>`;
   const leadCols = leads.map(l => {
     const team = members.filter(m => (m.teams || []).includes(l.id)).sort((a, b) => a.name.localeCompare(b.name));
@@ -97,17 +97,21 @@ async function render() {
 
   // Publish
   const pubGates = s.published ? Object.fromEntries(s.published.gates.map(g => [g.id, g.date])) : {};
+  const bv = latest ? latest.version : 0;
+  const lt = latest ? latest.tasks : {};
+  const gatesNow = s.tasks.filter(t => t.milestone).sort((a, b) => cur[a.id].end - cur[b.id].end);
   document.getElementById('publish').innerHTML = `<div class="card"><h2>Baseline & publish</h2>
-    <p class="small">Approved baseline: <b>v${latest.version}</b> (${M.fmt(latest.at)}, ${esc(latest.note)}). Public shows <b>v${pubV}</b>${s.published ? ` since ${M.fmt(s.published.at)}` : ''}.</p>
-    <table class="t"><thead><tr><th>Gate</th><th>Public</th><th>Baseline v${latest.version}</th><th>Current</th></tr></thead><tbody>
-    ${s.tasks.filter(t => t.milestone).sort((a, b) => cur[a.id].end - cur[b.id].end).map(g => {
-      const b = latest.tasks[g.id] ? M.toDay(latest.tasks[g.id].end) : null, c = cur[g.id].end, p = pubGates[g.id] ? M.toDay(pubGates[g.id]) : null;
+    ${latest ? `<p class="small">Approved baseline: <b>v${bv}</b> (${M.fmt(latest.at)}, ${esc(latest.note)}). Public shows <b>${pubV ? 'v' + pubV : 'nothing yet'}</b>${s.published ? ` since ${M.fmt(s.published.at)}` : ''}.</p>`
+      : `<p class="small">No baseline yet. Build the plan in the schedule below, then save it as baseline v1. Publishing shares that baseline's L2 rollup on the public page.</p>`}
+    ${gatesNow.length ? `<table class="t"><thead><tr><th>Gate</th><th>Public</th><th>Baseline${latest ? ' v' + bv : ''}</th><th>Current</th></tr></thead><tbody>
+    ${gatesNow.map(g => {
+      const b = lt[g.id] ? M.toDay(lt[g.id].end) : null, c = cur[g.id].end, p = pubGates[g.id] ? M.toDay(pubGates[g.id]) : null;
       return `<tr><td>${esc(gateName(s, g.id))} <span class="tiny muted">${esc(g.gateType === 'MS' ? '' : g.name)}</span></td><td>${p ? M.fmt(p) : '–'}</td><td>${b ? M.fmt(b) : '–'}${p && b && b !== p ? ` <b style="color:var(--risk)">${b - p > 0 ? '+' : ''}${b - p}d</b>` : ''}</td><td>${M.fmt(c)}${b && c !== b ? ` <b style="color:var(--risk)">${c - b > 0 ? '+' : ''}${c - b}d</b>` : ''}</td></tr>`;
-    }).join('')}</tbody></table>
+    }).join('')}</tbody></table>` : '<p class="tiny muted">No gates yet. Add SRR / PDR / CDR / TRR with "+ gate" on the schedule.</p>'}
     <p class="tiny muted">Current = live prediction including your direct edits and lead updates. Approving a CR cuts a new baseline automatically.</p>
-    <label class="field"><span>Public note</span><input type="text" id="pubnote" style="width:100%" placeholder="e.g. Injector design iteration moves engine testing a week"></label>
-    <div class="row"><button class="btn2" id="rebase">Save current plan as baseline v${latest.version + 1}</button>
-      <button class="btn2 primary" id="publish-btn" ${latest.version > pubV ? '' : 'disabled'}>Publish baseline v${latest.version}</button></div></div>`;
+    <label class="field"><span>Public note</span><input type="text" id="pubnote" style="width:100%" placeholder="What changed since the last public version"></label>
+    <div class="row"><button class="btn2" id="rebase">Save current plan as baseline v${bv + 1}</button>
+      <button class="btn2 primary" id="publish-btn" ${latest && bv > pubV ? '' : 'disabled'}>Publish baseline v${bv || 1}</button></div></div>`;
 
   // Status report (auto-draft)
   const atRisk = s.tasks.filter(t => t.status === 'at_risk');
@@ -115,7 +119,7 @@ async function render() {
   document.getElementById('report').innerHTML = `<div class="card"><h2>Status report draft <span class="grow"></span><span class="tiny muted">end of cycle · Siegel 11.3.5</span></h2>
     <p class="small"><b class="ui">Next lead review:</b> ${M.fmt(nr, { weekday: 'short', month: 'short', day: 'numeric' })} (every ${s.config.reviewCycleDays} days). Agenda: metrics → schedule → budget → risks → decisions.</p>
     <p class="small"><b class="ui">Key variances:</b> ${slips.length ? slips.map(g => `${esc(g.type === 'MS' ? g.name : g.type)} ${g.slip > 0 ? '+' : ''}${g.slip} d vs baseline`).join('; ') : 'none; all gates holding.'}</p>
-    <p class="small"><b class="ui">Predicted first hop:</b> ${M.fmtY(cur['G-HOP'] ? cur['G-HOP'].end : 0)}${cur['G-HOP'] ? ` (pessimistic chain end ${M.fmt(Math.max(...Object.values(cur).map(x => x.pend)))})` : ''}.</p>
+    ${(() => { const ms = s.tasks.filter(t => t.milestone && !t.pendingCR); if (!ms.length) return '<p class="small"><b class="ui">Predicted finish:</b> no gates or milestones yet.</p>'; const last = ms.reduce((a, b) => (cur[b.id].end > cur[a.id].end ? b : a)); return `<p class="small"><b class="ui">Predicted ${esc(last.name)}:</b> ${M.fmtY(cur[last.id].end)} (pessimistic chain end ${M.fmt(Math.max(...Object.values(cur).map(x => x.pend)))}).</p>`; })()}
     <p class="small"><b class="ui">At risk:</b> ${atRisk.length ? atRisk.map(t => esc(t.name) + ' (' + esc(M.personName(s, M.ownerOfTask(s, t))) + ')').join(', ') : 'nothing flagged.'}</p>
     <p class="small"><b class="ui">Change requests:</b> ${pending.length} pending, ${s.changeRequests.filter(c => c.state === 'approved').length} approved to date.</p>
     <p class="small"><b class="ui">Check-ins:</b> ${cks.filter(c => c.missed).map(c => esc(c.l.name)).join(', ') || 'no one'} missed at least one.</p>
@@ -142,22 +146,28 @@ async function render() {
       <label class="field"><span>Default reminder (days before deadline)</span><input type="number" min="0" name="reminderDaysBefore" value="${s.config.reminderDaysBefore ?? 3}"></label>
     </div><button class="btn2 sm primary">Save settings</button></form>
     <h3 class="card-h" style="margin-top:1rem">Lead roster</h3>
-    <table class="t"><thead><tr><th>Name</th><th>Username</th><th></th></tr></thead><tbody>
-    ${leads.map(l => `<tr><td><input type="text" value="${esc(l.name)}" data-pname="${l.id}"></td><td class="small">${esc(l.username)} / halo</td><td><button class="btn2 sm danger" data-rmlead="${l.id}">Remove</button></td></tr>`).join('')}
-    </tbody></table><button class="btn2 sm" id="addlead" style="margin-top:.4rem">+ Add lead</button>
+    ${leads.length ? `<table class="t"><thead><tr><th>Name</th><th>Email</th><th></th></tr></thead><tbody>
+    ${leads.map(l => `<tr><td><input type="text" value="${esc(l.name)}" data-pname="${l.id}"></td><td class="small">${esc(l.email)}</td><td><button class="btn2 sm danger" data-rmlead="${l.id}">Remove</button></td></tr>`).join('')}
+    </tbody></table>` : '<p class="small muted">No leads yet. Invite one below.</p>'}
+    <form id="invf" class="member" style="margin-top:.5rem"><div class="k">Invite a lead</div>
+      <div class="grid g2" style="gap:.2rem .8rem"><label class="field"><span>Name</span><input type="text" name="name" required></label>
+      <label class="field"><span>Email</span><input type="text" name="email" inputmode="email" required></label></div>
+      <div class="field"><span>Owns (optional, a lead can own several)</span><div class="row">${l2.map(w => `<label class="tiny"><input type="checkbox" name="l2" value="${w.id}"> ${w.id} ${esc(w.name)}</label>`).join('')}</div></div>
+      <div class="row"><button class="btn2 sm primary">Send invite email</button><span class="tiny muted">They get a link from Supabase, sign in from it and choose their own password.</span></div>
+      <div class="err" id="inverr"></div></form>
     <h3 class="card-h" style="margin-top:1rem">L2 ownership <span class="tiny muted">a lead can own several</span></h3>
-    <table class="t"><tbody>${l2.map(w => `<tr><td>${w.id} ${esc(w.name)}</td><td><select data-own="${w.id}">${s.people.map(p => `<option value="${p.id}" ${w.owner === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
+    <table class="t"><tbody>${l2.map(w => `<tr><td>${w.id} ${esc(w.name)}</td><td><select data-own="${w.id}"><option value="">Unassigned</option>${s.people.filter(p => p.active !== false).map(p => `<option value="${p.id}" ${w.owner === p.id ? 'selected' : ''}>${esc(p.name)}${p.role === 'pm' ? ' (PM)' : ''}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>
     <h3 class="card-h" style="margin-top:1rem">Charters (mini-contracts) <span class="grow"></span><select id="chsel">${l2.map(w => `<option value="${w.id}" ${w.id === ch.id ? 'selected' : ''}>${w.id} ${esc(w.name)}</option>`).join('')}</select></h3>
     <form id="chf"><p class="tiny muted">v${c.version || 1} · lead ${c.signedLead ? 'signed ' + M.fmt(c.signedLead) : 'not signed'} · PM ${c.signedPM ? 'signed ' + M.fmt(c.signedPM) : 'not signed'}. Editing makes a new version and asks both of you to sign again.</p>
       ${['scope', 'deliverables', 'acceptance', 'interfaces'].map(k => `<label class="field"><span>${k}</span><textarea name="${k}">${esc(c[k] || '')}</textarea></label>`).join('')}
       <div class="row"><button class="btn2 sm primary">Save as v${(c.version || 1) + 1}</button>${!c.signedPM ? '<button class="btn2 sm" type="button" id="pmsign">Sign as PM</button>' : ''}</div></form>
     <h3 class="card-h" style="margin-top:1rem">Data</h3>
-    <div class="row"><button class="btn2 sm" id="exp">Export JSON</button><label class="btn2 sm">Import JSON<input type="file" id="imp" accept="application/json" hidden></label><button class="btn2 sm danger" id="reset">Reset demo data</button></div>
-    <p class="tiny muted">Everything lives in this browser's localStorage for the preview. The store module is built to swap to Supabase later.</p></div>`;
+    <div class="row"><button class="btn2 sm" id="exp">Export JSON</button><label class="btn2 sm">Import JSON<input type="file" id="imp" accept="application/json" hidden></label></div>
+    <p class="tiny muted">Data lives in Supabase. Export is a backup you can import again later.</p></div>`;
 
   document.getElementById('later').innerHTML = ['Notifications|Email / Discord nudges when a check-in is due, a CR is decided, or an approved change moves your tasks.',
     'Risk register|Likelihood and impact scored separately, triggers with threshold + lead time, mitigations released from PM reserve (Siegel ch 9).',
-    'Real sign-in|Supabase email + password auth with roles enforced by row rules. This preview uses fake demo passwords.']
+    'Status report export|PDF / email of the end-of-cycle status report to the advisor and sponsors.']
     .map(x => { const [h, p] = x.split('|'); return `<div class="card placeholder"><span class="tag">Placeholder</span><h2>${h}</h2><p class="small">${p}</p></div>`; }).join('')
     + `<div class="card" style="grid-column:1/-1"><h2>Reminder outbox <span class="pill returned">would send</span><span class="grow"></span><span class="tiny muted">Supabase email later · default ${s.config.reminderDaysBefore} d before</span></h2>
       <div class="grid g2"><div><p class="k">Sent today or earlier (logged, not emailed)</p><ul class="list">${[...(s.outbox || [])].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8).map(e => `<li class="small"><b class="ui">${esc(e.subject)}</b><br><span class="muted">to ${esc(e.to)} · ${M.fmt(e.at)}</span></li>`).join('') || '<li class="muted small">Nothing yet.</li>'}</ul></div>
@@ -226,17 +236,20 @@ function wire(s, ch) {
   document.querySelectorAll('[data-pname]').forEach(i => i.onchange = async () => { const p = s.people.find(x => x.id === i.dataset.pname); await store.savePerson({ ...p, name: i.value }); });
   document.querySelectorAll('[data-rmlead]').forEach(b => b.onclick = async () => {
     const id = b.dataset.rmlead;
-    if (!confirm(`Remove ${M.personName(s, id)}? Their L2 items go back to you.`)) return;
+    if (!confirm(`Remove ${M.personName(s, id)}? They can no longer sign in to HALO, and their L2 items go back to you.`)) return;
     for (const w of s.wbs.filter(x => x.owner === id)) await store.saveWbs({ ...w, owner: user.id });
     await store.deletePerson(id);
   });
-  document.getElementById('addlead').onclick = async () => {
-    const n = Math.max(0, ...s.people.map(p => +String(p.username).replace(/\D/g, '') || 0)) + 1;
-    const name = prompt('Lead name', 'Lead ' + n); if (!name) return;
-    await store.savePerson({ id: 'lead' + n, name, title: 'Subteam lead', role: 'lead', username: 'lead' + n, password: 'halo' });
-    toast(`Added ${name}: username lead${n}, password halo`);
+  document.getElementById('invf').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, fd = new FormData(f), err = document.getElementById('inverr');
+    const btn = f.querySelector('button'); btn.disabled = true; err.textContent = 'Sending…';
+    try {
+      await store.inviteLead({ email: fd.get('email').trim(), name: fd.get('name').trim(), l2s: fd.getAll('l2') });
+      toast(`Invite sent to ${fd.get('email').trim()}`);
+    } catch (x) { err.textContent = x.message; btn.disabled = false; }
   };
-  document.querySelectorAll('[data-own]').forEach(sel => sel.onchange = async () => { const w = s.wbs.find(x => x.id === sel.dataset.own); await store.saveWbs({ ...w, owner: sel.value }); });
+  document.querySelectorAll('[data-own]').forEach(sel => sel.onchange = async () => { const w = s.wbs.find(x => x.id === sel.dataset.own); await store.saveWbs({ ...w, owner: sel.value || null }); });
   document.getElementById('chsel').onchange = e => { charterSel = e.target.value; render(); };
   document.getElementById('chf').onsubmit = async e => {
     e.preventDefault(); const fd = new FormData(e.target);
@@ -254,7 +267,7 @@ function wire(s, ch) {
     const f = e.target.files[0]; if (!f) return;
     try { await store.importJSON(await f.text()); toast('Imported'); } catch (err) { alert('Import failed: ' + err.message); }
   };
-  document.getElementById('reset').onclick = async () => { if (confirm('Reset all demo data to the seed?')) { await store.reset(); toast('Demo data reset'); } };
+
 }
 function taskName(s, id) { const t = s.tasks.find(x => x.id === id); return t ? t.name : id; }
 

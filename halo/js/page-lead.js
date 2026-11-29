@@ -33,10 +33,10 @@ async function render() {
   const upcoming = myTasks.filter(t => t.status !== 'done' && cur[t.id].end >= today).sort((a, b) => cur[a.id].end - cur[b.id].end).slice(0, 6);
 
   document.getElementById('top').innerHTML = `
-    <h1 class="hx-h1">${esc(me.name)} · ${mine.map(m => esc(m.name)).join(' + ') || 'no L2 items yet'}</h1>
+    <h1 class="hx-h1">${esc(me.name)} · ${mine.map(m => esc(m.name)).join(' + ') || 'no L2 items assigned yet'}</h1>
     <p class="hx-sub">Your WBS items, dates, check-ins and change requests. You can't move the approved plan directly: drag your bars to draft a change, then justify it for the PM.</p>
     ${ck.due ? `<div class="banner"><span>⚠ <b>Check-in due${ck.missed ? ` (${ck.missed} missed)` : ' today'}</b> · every ${n} days · ${active.length} active task${active.length === 1 ? '' : 's'} need a status. Date changes need a justification.</span><span class="grow"></span><button class="btn2 dark" id="start-ck">Start check-in</button></div>`
-      : `<div class="banner ok"><span>✓ Checked in ${M.fmt(ck.last.at)}. Next check-in due <b>${M.fmt(ck.nextDue, { weekday: 'short', month: 'short', day: 'numeric' })}</b>.</span><span class="grow"></span><button class="btn2" id="start-ck">Check in early</button></div>`}
+      : `<div class="banner ok"><span>✓ ${ck.last ? `Checked in ${M.fmt(ck.last.at)}.` : 'No check-ins needed yet.'} Next check-in due <b>${M.fmt(ck.nextDue, { weekday: 'short', month: 'short', day: 'numeric' })}</b>.</span><span class="grow"></span><button class="btn2" id="start-ck">Check in early</button></div>`}
     <div class="grid g3">
       <div class="card"><h2>My responsibilities</h2>
         ${mine.map(el => { const c = el.charter || {}; return `<div style="margin-bottom:.8rem">
@@ -47,7 +47,7 @@ async function render() {
           <p class="small"><span class="k">Acceptance</span><br>${esc(c.acceptance)}</p>
           <p class="small"><span class="k">Interfaces</span><br>${esc(c.interfaces)}</p>
           ${!c.signedLead ? `<button class="btn2 sm primary" data-sign="${el.id}">Sign charter</button> <span class="tiny muted">Negotiated with the PM, not imposed (Siegel 6.1)</span>` : `<p class="tiny muted">Signed by you ${M.fmt(c.signedLead)}${c.signedPM ? `, PM ${M.fmt(c.signedPM)}` : ', waiting on PM'}</p>`}
-        </div>`; }).join('')}
+        </div>`; }).join('') || '<p class="small muted">The PM hasn\'t assigned you any WBS items yet. Once they do, your items, charter and schedule show up here.</p>'}
       </div>
       <div class="card"><h2>Due dates & gates</h2>
         <table class="t"><thead><tr><th>Next deliverables</th><th>Due</th></tr></thead><tbody>

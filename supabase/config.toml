@@ -1,0 +1,4 @@
+# Only the settings this repo relies on. The invite-lead function checks the caller's token itself,
+# so gateway JWT verification is off (needed for projects on the new JWT signing keys).
+[functions.invite-lead]
+verify_jwt = false

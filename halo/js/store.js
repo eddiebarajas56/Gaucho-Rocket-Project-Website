@@ -1,173 +1,286 @@
-// HALO data layer. The ONLY file that knows where data lives.
-// Today: one JSON document in localStorage. Later: swap the bodies of these
-// functions for Supabase calls (one table per collection, auth via supabase.auth)
-// and keep the same exported async API. Nothing else in /halo/ touches storage.
-//
-// Collections: people, members, wbs, workPackages, tasks, checkins, changeRequests, baselines, decisions, outbox
-// Singletons:  config, published
-import { buildSeed } from './seed.js';
+// HALO data layer on Supabase. The ONLY file that knows where data lives.
+// Tables (see supabase/migrations): profiles, wbs, work_packages, tasks, checkins, change_requests,
+// baselines, decisions, members, outbox, settings, published. Each row keeps the app record in
+// `data`; l2 / owner / lead_id are copied out for row-level security.
+// Pages call snapshot() for a full in-memory copy (what this user may read) and the save / delete
+// helpers below; every write goes to Supabase and the cache, and realtime keeps other tabs in sync.
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './supabase-config.js';
 
-const KEY = 'halo.pm.v1';
-const SESSION = 'halo.session.v1';
-const COLLECTIONS = ['people', 'members', 'wbs', 'workPackages', 'tasks', 'checkins', 'changeRequests', 'baselines', 'decisions', 'outbox'];
-const PREFIX = { members: 'M', outbox: 'E', people: 'P', wbs: 'W', workPackages: 'wp', tasks: 'T', checkins: 'CK', changeRequests: 'CR', baselines: 'B', decisions: 'D' };
+export const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: true, detectSessionInUrl: true } });
 
-let cache = null;
+const TABLE = { wbs: 'wbs', workPackages: 'work_packages', tasks: 'tasks', checkins: 'checkins', changeRequests: 'change_requests', baselines: 'baselines', decisions: 'decisions', members: 'members', outbox: 'outbox' };
+const COLL = Object.fromEntries(Object.entries(TABLE).map(([c, t]) => [t, c]));
+const PREFIX = { wbs: 'W', workPackages: 'wp', tasks: 'T', checkins: 'CK', changeRequests: 'CR', baselines: 'B', decisions: 'D', members: 'M', outbox: 'E' };
+const DEFAULT_CONFIG = { projectStart: '2026-11-30', projectEnd: '2027-10-31', reviewCycleDays: 7, checkinIntervalDays: 2, cycleStart: '2026-11-30', slipThresholdDays: 7, reminderDaysBefore: 3 };
+
+let cache = null, loading = null;
 const subs = new Set();
 let notifyQueued = false;
 const clone = o => (o == null ? o : JSON.parse(JSON.stringify(o)));
+const l2Of = id => (id ? String(id).split('.').slice(0, 2).join('.') : null);
+const byWbsId = (a, b) => { const x = a.id.split('.').map(Number), y = b.id.split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
 
-function db() {
-  if (!cache) {
-    const raw = localStorage.getItem(KEY);
-    cache = raw ? migrate(JSON.parse(raw)) : buildSeed();
-    persist(false);
-  }
-  return cache;
-}
-// v1 -> v2: team members, task assignees, reminder outbox.
-function migrate(d) {
-  if ((d.schemaVersion || 1) >= 2) return d;
-  const seed = buildSeed();
-  d.members = d.members || seed.members;
-  d.outbox = d.outbox || [];
-  const byId = new Map(seed.tasks.map(t => [t.id, t]));
-  d.tasks.forEach(t => { if (!t.assignees) t.assignees = byId.get(t.id)?.assignees || []; });
-  if (d.config.reminderDaysBefore == null) d.config.reminderDaysBefore = 3;
-  d.schemaVersion = 2;
-  return d;
-}
-function persist(notify = true) {
-  localStorage.setItem(KEY, JSON.stringify(cache));
-  if (notify) queueNotify();
-}
+function fail(error, what) { if (error) { console.error(what, error); throw new Error(`${what}: ${error.message}`); } }
 function queueNotify() {
   if (notifyQueued) return;
   notifyQueued = true;
   queueMicrotask(() => { notifyQueued = false; subs.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); });
 }
-// Other tabs (e.g. PM in one tab, lead in another) see changes live.
-window.addEventListener('storage', e => { if (e.key === KEY) { cache = null; queueNotify(); } });
 
-function newId(coll) {
-  const d = db();
-  if (coll === 'changeRequests') {
-    const n = d.changeRequests.reduce((m, c) => Math.max(m, +String(c.id).replace(/\D/g, '') || 0), 0);
-    return 'CR-' + (n + 1);
+// ---------- loading ----------
+async function fetchTable(coll) {
+  const { data, error } = await sb.from(TABLE[coll]).select('id, data');
+  fail(error, 'Load ' + coll);
+  const rows = data.map(r => ({ ...r.data, id: r.id }));
+  if (coll === 'wbs') rows.sort(byWbsId);
+  if (coll === 'baselines') rows.sort((a, b) => a.version - b.version);
+  return rows;
+}
+async function fetchPeople() {
+  const { data, error } = await sb.from('profiles').select('id, email, name, title, role, active');
+  fail(error, 'Load people');
+  return data.map(p => ({ ...p, username: p.email })).sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === 'pm' ? -1 : 1));
+}
+async function fetchAll() {
+  const c = { config: { ...DEFAULT_CONFIG }, people: [], published: null };
+  for (const coll of Object.keys(TABLE)) c[coll] = [];
+  const pub = await sb.from('published').select('data').eq('id', 1).maybeSingle();
+  c.published = pub.data ? pub.data.data : null;
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return c;
+  const colls = Object.keys(TABLE);
+  const [rows, people, cfg] = await Promise.all([Promise.all(colls.map(fetchTable)), fetchPeople(), sb.from('settings').select('data').eq('id', 'config').maybeSingle()]);
+  colls.forEach((coll, i) => { c[coll] = rows[i]; });
+  c.people = people;
+  if (cfg.data) c.config = { ...DEFAULT_CONFIG, ...cfg.data.data };
+  return c;
+}
+async function db() {
+  if (cache) return cache;
+  if (!loading) loading = fetchAll().then(c => { cache = c; loading = null; ensureRealtime(); return c; }, e => { loading = null; throw e; });
+  return loading;
+}
+
+// ---------- realtime ----------
+let channel = null;
+const pending = new Set();
+let refetchTimer = null;
+function ensureRealtime() {
+  if (channel) return;
+  channel = sb.channel('halo-db').on('postgres_changes', { event: '*', schema: 'public' }, payload => {
+    pending.add(payload.table);
+    clearTimeout(refetchTimer);
+    refetchTimer = setTimeout(refetchPending, 250);
+  }).subscribe();
+}
+async function refetchPending() {
+  if (!cache) return;
+  const tables = [...pending]; pending.clear();
+  for (const t of tables) {
+    try {
+      if (COLL[t]) cache[COLL[t]] = await fetchTable(COLL[t]);
+      else if (t === 'profiles') cache.people = await fetchPeople();
+      else if (t === 'settings') { const r = await sb.from('settings').select('data').eq('id', 'config').maybeSingle(); if (r.data) cache.config = { ...DEFAULT_CONFIG, ...r.data.data }; }
+      else if (t === 'published') { const r = await sb.from('published').select('data').eq('id', 1).maybeSingle(); cache.published = r.data ? r.data.data : null; }
+    } catch (e) { console.error(e); }
   }
-  if (coll === 'decisions') return 'D-' + (d.decisions.length + 1);
+  queueNotify();
+}
+
+// ---------- row mapping for RLS columns ----------
+function rowFor(coll, rec) {
+  const { id, ...data } = rec;
+  const row = { id, data, updated_at: new Date().toISOString() };
+  if (coll === 'wbs') { row.l2 = rec.level >= 2 ? l2Of(id) : null; row.owner = rec.level === 2 ? (rec.owner || null) : null; }
+  if (coll === 'workPackages') row.l2 = l2Of(rec.wbsId);
+  if (coll === 'tasks') { const wp = rec.wpId && cache.workPackages.find(w => w.id === rec.wpId); row.l2 = wp ? l2Of(wp.wbsId) : null; }
+  if (coll === 'checkins' || coll === 'changeRequests') row.lead_id = rec.leadId || null;
+  return row;
+}
+async function newId(coll) {
+  if (coll === 'changeRequests') { const { data, error } = await sb.rpc('next_cr_id'); fail(error, 'New CR id'); return data; }
   return PREFIX[coll] + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-// ---- whole-document ---------------------------------------------------------
-/** Everything at once, as a deep copy. Pages render from this. */
-export async function snapshot() { return clone(db()); }
+// ---------- whole document ----------
+/** Everything this user may read, as a deep copy. Pages render from this. */
+export async function snapshot() { return clone(await db()); }
 export function subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }
-export async function reset() { cache = buildSeed(); persist(); }
-export async function exportJSON() { return JSON.stringify(db(), null, 2); }
+export async function exportJSON() { const d = await db(); return JSON.stringify(d, null, 2); }
+/** PM only: upsert a previously exported file. */
 export async function importJSON(text) {
   const data = JSON.parse(text);
-  for (const c of ['people', 'wbs', 'workPackages', 'tasks']) if (!Array.isArray(data[c])) throw new Error('Missing collection: ' + c);
-  if (!data.config) throw new Error('Missing config');
-  for (const c of COLLECTIONS) if (!Array.isArray(data[c])) data[c] = [];
-  cache = migrate(data); persist();
+  await db();
+  for (const coll of Object.keys(TABLE)) if (Array.isArray(data[coll])) await saveMany(coll, data[coll]);
+  if (data.config) await setConfig(data.config);
+  if (data.published) await setPublished(data.published);
 }
 
-// ---- generic collections ----------------------------------------------------
-export async function list(coll, filter) {
-  const rows = db()[coll] || [];
-  return clone(filter ? rows.filter(filter) : rows);
-}
-export async function get(coll, id) { return clone((db()[coll] || []).find(r => r.id === id) || null); }
-/** Insert or update by id. Returns the saved row. */
-export async function save(coll, row) {
-  const d = db();
-  const r = clone(row);
-  if (!r.id) r.id = newId(coll);
+// ---------- generic collections ----------
+export async function list(coll, filter) { const d = await db(); return clone(filter ? d[coll].filter(filter) : d[coll]); }
+export async function get(coll, id) { const d = await db(); return clone(d[coll].find(r => r.id === id) || null); }
+/** Insert or update by id. Returns the saved record. */
+export async function save(coll, rec) {
+  const d = await db();
+  const r = clone(rec);
+  if (!r.id) r.id = await newId(coll);
+  const { error } = await sb.from(TABLE[coll]).upsert(rowFor(coll, r));
+  fail(error, 'Save ' + coll);
   const i = d[coll].findIndex(x => x.id === r.id);
   if (i >= 0) d[coll][i] = r; else d[coll].push(r);
-  persist();
+  if (coll === 'wbs') d.wbs.sort(byWbsId);
+  queueNotify();
   return clone(r);
 }
-export async function saveMany(coll, rows) { const out = []; for (const r of rows) out.push(await save(coll, r)); return out; }
-export async function remove(coll, id) {
-  const d = db();
-  d[coll] = d[coll].filter(x => x.id !== id);
-  persist();
+export async function saveMany(coll, recs) {
+  if (!recs.length) return [];
+  const d = await db();
+  const rs = [];
+  for (const rec of recs) { const r = clone(rec); if (!r.id) r.id = await newId(coll); rs.push(r); }
+  const { error } = await sb.from(TABLE[coll]).upsert(rs.map(r => rowFor(coll, r)));
+  fail(error, 'Save ' + coll);
+  for (const r of rs) { const i = d[coll].findIndex(x => x.id === r.id); if (i >= 0) d[coll][i] = r; else d[coll].push(r); }
+  queueNotify();
+  return clone(rs);
+}
+async function removeIds(coll, ids) {
+  if (!ids.length) return;
+  const d = await db();
+  const { error } = await sb.from(TABLE[coll]).delete().in('id', ids);
+  fail(error, 'Delete ' + coll);
+  const gone = new Set(ids);
+  d[coll] = d[coll].filter(x => !gone.has(x.id));
+  queueNotify();
+}
+export async function remove(coll, id) { return removeIds(coll, [id]); }
+
+async function dropTaskLinks(ids) {
+  const d = await db();
+  const gone = new Set(ids);
+  const touched = d.tasks.filter(t => (t.deps || []).some(x => gone.has(x))).map(t => ({ ...t, deps: t.deps.filter(x => !gone.has(x)) }));
+  for (const t of touched) { try { await save('tasks', t); } catch (e) { console.warn('Could not unlink', t.id, e.message); } }
 }
 
-// Named shortcuts (what a Supabase version would map to tables)
+// Named shortcuts
 export const listTasks = () => list('tasks');
 export const saveTask = t => save('tasks', t);
-export const deleteTask = async id => {
-  const d = db();
-  d.tasks = d.tasks.filter(t => t.id !== id);
-  d.tasks.forEach(t => { t.deps = (t.deps || []).filter(x => x !== id); });
-  persist();
-};
+export async function deleteTask(id) { await removeIds('tasks', [id]); await dropTaskLinks([id]); }
 export const saveWbs = w => save('wbs', w);
-export const deleteWbs = async id => {
-  // Removes the element, its descendants, their work packages and tasks.
-  const d = db();
-  const gone = new Set(d.wbs.filter(w => w.id === id || w.id.startsWith(id + '.')).map(w => w.id));
-  const wps = new Set(d.workPackages.filter(w => gone.has(w.wbsId)).map(w => w.id));
-  const tasks = new Set(d.tasks.filter(t => wps.has(t.wpId)).map(t => t.id));
-  d.wbs = d.wbs.filter(w => !gone.has(w.id));
-  d.workPackages = d.workPackages.filter(w => !wps.has(w.id));
-  d.tasks = d.tasks.filter(t => !tasks.has(t.id));
-  d.tasks.forEach(t => { t.deps = (t.deps || []).filter(x => !tasks.has(x)); });
-  persist();
-};
+/** Removes the element, its descendants, their work packages and tasks. */
+export async function deleteWbs(id) {
+  const d = await db();
+  const els = d.wbs.filter(w => w.id === id || w.id.startsWith(id + '.')).map(w => w.id);
+  const wps = d.workPackages.filter(w => els.includes(w.wbsId)).map(w => w.id);
+  const tasks = d.tasks.filter(t => wps.includes(t.wpId)).map(t => t.id);
+  await removeIds('tasks', tasks); await removeIds('workPackages', wps); await removeIds('wbs', els);
+  await dropTaskLinks(tasks);
+}
 export const saveWorkPackage = w => save('workPackages', w);
-export const deleteWorkPackage = async id => {
-  const d = db();
-  const tasks = new Set(d.tasks.filter(t => t.wpId === id).map(t => t.id));
-  d.workPackages = d.workPackages.filter(w => w.id !== id);
-  d.tasks = d.tasks.filter(t => !tasks.has(t.id));
-  d.tasks.forEach(t => { t.deps = (t.deps || []).filter(x => !tasks.has(x)); });
-  persist();
-};
+export async function deleteWorkPackage(id) {
+  const d = await db();
+  const tasks = d.tasks.filter(t => t.wpId === id).map(t => t.id);
+  await removeIds('tasks', tasks); await removeIds('workPackages', [id]);
+  await dropTaskLinks(tasks);
+}
 export const addCheckin = c => save('checkins', { at: new Date().toISOString(), ...c });
 export const saveChangeRequest = cr => save('changeRequests', cr);
 export const addBaseline = b => save('baselines', { ...b, id: b.id || 'B-v' + b.version });
 export const addDecision = dcn => save('decisions', { at: new Date().toISOString(), ...dcn });
-export const savePerson = p => save('people', p);
-export const deletePerson = id => remove('people', id);
-
 export const saveMember = m => save('members', m);
-export const deleteMember = async id => {
-  const d = db();
-  d.members = d.members.filter(m => m.id !== id);
-  d.tasks.forEach(t => { t.assignees = (t.assignees || []).filter(a => a.memberId !== id); });
-  persist();
-};
+export async function deleteMember(id) {
+  const d = await db();
+  await removeIds('members', [id]);
+  for (const t of d.tasks.filter(t => (t.assignees || []).some(a => a.memberId === id))) {
+    try { await save('tasks', { ...t, assignees: t.assignees.filter(a => a.memberId !== id) }); } catch (e) { console.warn('Could not unassign on', t.id, e.message); }
+  }
+}
 
-// ---- email (reminders) ------------------------------------------------------
-// Preview: nothing leaves the browser; the message is logged to `outbox` as "would send".
-// Supabase swap: insert into an `outbox` table and let an Edge Function send it, e.g.
-//   await supabase.functions.invoke('send-reminder', { body: msg })
+// ---------- people (profiles) ----------
+export async function savePerson(p) {
+  const { error } = await sb.from('profiles').update({ name: p.name, title: p.title || '' }).eq('id', p.id);
+  fail(error, 'Save person');
+  const d = await db(); const i = d.people.findIndex(x => x.id === p.id); if (i >= 0) d.people[i] = { ...d.people[i], name: p.name, title: p.title || d.people[i].title };
+  queueNotify();
+}
+/** Leads can't be deleted from the browser (that needs the service key); they are deactivated. */
+export async function deletePerson(id) {
+  const { error } = await sb.from('profiles').update({ active: false }).eq('id', id);
+  fail(error, 'Deactivate person');
+  const d = await db(); const p = d.people.find(x => x.id === id); if (p) p.active = false;
+  queueNotify();
+}
+/** PM only. Runs the invite-lead Edge Function, which emails a Supabase invite link. */
+export async function inviteLead({ email, name, l2s }) {
+  const redirectTo = new URL('set-password.html', location.href).href;
+  const { data, error } = await sb.functions.invoke('invite-lead', { body: { email, name, l2s, redirectTo } });
+  if (error) {
+    let msg = error.message;
+    try { const j = await error.context.json(); if (j.error) msg = j.error; } catch { /* keep generic */ }
+    throw new Error(msg);
+  }
+  cache = null; await db(); queueNotify();
+  return data;
+}
+
+// ---------- email (reminders) ----------
+// Preview: nothing is emailed; each message is logged to `outbox` as "would send".
+// Later: an Edge Function (or a database webhook on outbox inserts) sends it.
 export async function sendEmail(msg) {
   return save('outbox', { ...msg, status: 'would_send', at: new Date().toISOString() });
 }
 
-// ---- singletons -------------------------------------------------------------
-export async function getConfig() { return clone(db().config); }
-export async function setConfig(patch) { Object.assign(db().config, patch); persist(); return clone(db().config); }
-export async function getPublished() { return clone(db().published); }
-export async function setPublished(snap) { db().published = clone(snap); persist(); }
+// ---------- singletons ----------
+export async function getConfig() { return clone((await db()).config); }
+export async function setConfig(patch) {
+  const d = await db();
+  const next = { ...d.config, ...patch };
+  const { error } = await sb.from('settings').upsert({ id: 'config', data: next, updated_at: new Date().toISOString() });
+  fail(error, 'Save settings');
+  d.config = next; queueNotify();
+  return clone(next);
+}
+export async function getPublished() { return clone((await db()).published); }
+export async function setPublished(snap) {
+  const { error } = await sb.from('published').upsert({ id: 1, data: snap, updated_at: new Date().toISOString() });
+  fail(error, 'Publish');
+  (await db()).published = clone(snap); queueNotify();
+}
 
-// ---- auth (demo only: plaintext demo passwords, sessionStorage) --------------
-// Supabase swap: supabase.auth.signInWithPassword + a role column on people.
-export async function signIn(username, password) {
-  const u = db().people.find(p => p.username === String(username).trim().toLowerCase() && p.password === password);
-  if (!u) throw new Error('Wrong username or password');
-  sessionStorage.setItem(SESSION, u.id);
-  return publicUser(u);
+// ---------- auth ----------
+export async function signIn(email, password) {
+  const { error } = await sb.auth.signInWithPassword({ email: String(email).trim().toLowerCase(), password });
+  if (error) throw new Error(error.message === 'Invalid login credentials' ? 'Wrong email or password' : error.message);
+  // A password sign-in means they already chose a password (e.g. account created in the dashboard).
+  const { data: { user } } = await sb.auth.getUser();
+  if (user && !user.user_metadata?.password_set) await sb.auth.updateUser({ data: { password_set: true } });
+  cache = null;
+  return currentUser();
 }
-export async function signOut() { sessionStorage.removeItem(SESSION); }
+export async function signOut() { await sb.auth.signOut(); cache = null; }
+/** Signed-in user's profile, or null. password_set is false until they choose a password. */
 export async function currentUser() {
-  const id = sessionStorage.getItem(SESSION);
-  const u = id && db().people.find(p => p.id === id);
-  return u ? publicUser(u) : null;
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return null;
+  const { data: p, error } = await sb.from('profiles').select('id, email, name, title, role, active').eq('id', session.user.id).maybeSingle();
+  if (error || !p) return null;
+  return { ...p, username: p.email, password_set: !!session.user.user_metadata?.password_set };
 }
-function publicUser(u) { const { password, ...rest } = u; return clone(rest); }
+/** Session from an invite / reset link (parsed from the URL by supabase-js). */
+export async function waitForSession(ms = 4000) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (session) return session;
+  return new Promise(resolve => {
+    const t = setTimeout(() => { sub.subscription.unsubscribe(); resolve(null); }, ms);
+    const { data: sub } = sb.auth.onAuthStateChange((_e, s) => { if (s) { clearTimeout(t); sub.subscription.unsubscribe(); resolve(s); } });
+  });
+}
+export async function setPassword(password) {
+  const { error } = await sb.auth.updateUser({ password, data: { password_set: true } });
+  if (error) throw new Error(error.message);
+}
+/** Emails a link that signs the person in and opens the set-password page. */
+export async function sendPasswordLink(email) {
+  const { error } = await sb.auth.resetPasswordForEmail(String(email).trim().toLowerCase(), { redirectTo: new URL('set-password.html', location.href).href });
+  if (error) throw new Error(error.message);
+}
