@@ -165,6 +165,81 @@ export function memberTasks(state, memberId) {
   return state.tasks.filter(t => (t.assignees || []).some(a => a.memberId === memberId));
 }
 
-export const PHASES = ['design', 'build', 'test', 'integrate'];
+// ---------- phases (work package types) ----------
+// The PM can rename, recolor, add, reorder and remove these in Settings; they live in config.phases.
+// A work package stores the phase id, so renaming a phase never touches work packages.
+export const DEFAULT_PHASES = [
+  { id: 'design', name: 'Design', color: '#eda100' }, { id: 'build', name: 'Build', color: '#2a5d8f' },
+  { id: 'test', name: 'Test', color: '#e34948' }, { id: 'integrate', name: 'Integrate', color: '#1baf7a' }];
+const HEX = /^#[0-9a-f]{6}$/i;
+export const phasesOf = config => (config && Array.isArray(config.phases) && config.phases.length ? config.phases : DEFAULT_PHASES)
+  .map(p => ({ ...p, color: HEX.test(p.color) ? p.color : '#5b6875' }));
+export const phaseOf = (config, id) => phasesOf(config).find(p => p.id === id) || { id, name: id || 'no phase', color: '#5b6875' };
+/** Text colour for a phase colour: white unless the background is too light for it. */
+export function inkOn(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return '#fff';
+  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const n = parseInt(m[1], 16), L = 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return 1.05 / (L + 0.05) >= 2.5 ? '#fff' : '#0a1a2b';
+}
+
+// ---------- WBS numbering ----------
+// A WBS number is the element's id ("1.3.2"); children extend the parent's number. These return
+// { moves: { oldId: newId } } for store.renumberWbs, which rewrites each moved subtree in one pass.
+const segs = id => id.split('.');
+const parentOf = id => segs(id).slice(0, -1).join('.');
+const lastNum = id => +segs(id).pop();
+const withNum = (parent, n) => parent + '.' + n;
+export const normalizeWbsNumber = s => String(s || '').trim().replace(/\s+/g, '').split('.').map(x => (/^\d+$/.test(x) ? String(+x) : x)).join('.');
+export function wbsChildren(wbs, parentId) { return wbs.filter(w => w.parent === parentId).sort((a, b) => lastNum(a.id) - lastNum(b.id)); }
+
+/** Move element `id` to number `to`. Free number: it just moves. Number in use under the same parent:
+ *  the elements in between slide up or down one (a reorder). In use under another parent: it is
+ *  inserted there and the elements from that number on slide down one. */
+export function wbsMovePlan(wbs, id, to) {
+  to = normalizeWbsNumber(to);
+  if (to === id) return { moves: {} };
+  if (id === '1') return { error: 'The top level (1) keeps its number.' };
+  if (!/^\d+(\.\d+)+$/.test(to)) return { error: 'Use numbers separated by dots, like 1.3 or 1.3.2.' };
+  if (segs(to)[0] !== '1') return { error: 'Every element sits under 1.' };
+  if (segs(to).some(x => +x < 1)) return { error: 'Numbers start at 1.' };
+  const parent = parentOf(to);
+  if (parent === id || parent.startsWith(id + '.')) return { error: 'An element cannot go under itself.' };
+  if (!wbs.some(w => w.id === parent)) return { error: `There is no element ${parent} to put it under.` };
+  const taken = wbs.find(w => w.id === to);
+  if (!taken) return { moves: { [id]: to } };
+  const moves = { [id]: to };
+  const n = lastNum(to), sibs = wbsChildren(wbs, parent).filter(w => w.id !== id);
+  if (parent === parentOf(id)) {
+    const k = lastNum(id);
+    for (const s of sibs) { const m = lastNum(s.id); if (n < k && m >= n && m < k) moves[s.id] = withNum(parent, m + 1); if (n > k && m > k && m <= n) moves[s.id] = withNum(parent, m - 1); }
+  } else {
+    for (const s of sibs) { const m = lastNum(s.id); if (m >= n) moves[s.id] = withNum(parent, m + 1); }
+  }
+  return { moves };
+}
+/** Make room for a new element at `to`: elements from that number on slide down one. */
+export function wbsInsertPlan(wbs, to) {
+  to = normalizeWbsNumber(to);
+  if (!/^\d+(\.\d+)+$/.test(to) || segs(to).some(x => +x < 1)) return { error: 'Use numbers separated by dots, like 1.3.2.' };
+  const parent = parentOf(to);
+  if (!wbs.some(w => w.id === parent)) return { error: `There is no element ${parent} to put it under.` };
+  const moves = {}, n = lastNum(to);
+  if (wbs.some(w => w.id === to)) for (const s of wbsChildren(wbs, parent)) { const m = lastNum(s.id); if (m >= n) moves[s.id] = withNum(parent, m + 1); }
+  return { moves, id: to, parent };
+}
+/** Swap an element with the sibling just above (dir -1) or below (dir 1); numbers trade places. */
+export function wbsSwapPlan(wbs, id, dir) {
+  const sibs = wbsChildren(wbs, parentOf(id)), i = sibs.findIndex(w => w.id === id), o = sibs[i + dir];
+  return o ? { moves: { [id]: o.id, [o.id]: id } } : { moves: {} };
+}
+/** Renumber the children of `parentId` 1, 2, 3… in their current order. */
+export function wbsCloseGapsPlan(wbs, parentId) {
+  const moves = {};
+  wbsChildren(wbs, parentId).forEach((w, i) => { const to = withNum(parentId, i + 1); if (to !== w.id) moves[w.id] = to; });
+  return { moves };
+}
+export const wbsHasGaps = (wbs, parentId) => wbsChildren(wbs, parentId).some((w, i) => lastNum(w.id) !== i + 1);
 export const REASONS = { design: 'Design change', supplier: 'Supplier / lead time', test: 'Test result', people: 'People / availability', scope: 'Scope change', other: 'Other' };
 export const STATUS = { not_started: 'Not started', in_progress: 'In progress', on_track: 'On track', at_risk: 'At risk', done: 'Done' };

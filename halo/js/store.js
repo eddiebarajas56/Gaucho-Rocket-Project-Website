@@ -105,7 +105,14 @@ async function newId(coll) {
 
 // ---------- whole document ----------
 /** Everything this user may read, as a deep copy. Pages render from this. */
-export async function snapshot() { return clone(await db()); }
+export async function snapshot() {
+  const c = clone(await db());
+  // A lead may delete a task that someone else's task or a gate links to but can't edit that other row,
+  // so drop links to tasks that no longer exist (the next save of that row cleans it in the database).
+  const ids = new Set(c.tasks.map(t => t.id));
+  for (const t of c.tasks) if ((t.deps || []).some(d => !ids.has(d))) t.deps = t.deps.filter(d => ids.has(d));
+  return c;
+}
 export function subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }
 export async function exportJSON() { const d = await db(); return JSON.stringify(d, null, 2); }
 /** PM only: upsert a previously exported file. */
@@ -147,11 +154,13 @@ export async function saveMany(coll, recs) {
 async function removeIds(coll, ids) {
   if (!ids.length) return;
   const d = await db();
-  const { error } = await sb.from(TABLE[coll]).delete().in('id', ids);
+  // Row-level security turns a forbidden delete into "0 rows", not an error, so ask which rows went.
+  const { data, error } = await sb.from(TABLE[coll]).delete().in('id', ids).select('id');
   fail(error, 'Delete ' + coll);
-  const gone = new Set(ids);
+  const gone = new Set((data || []).map(r => r.id));
   d[coll] = d[coll].filter(x => !gone.has(x.id));
   queueNotify();
+  if (gone.size < ids.length) throw new Error(`Delete ${coll}: not allowed for ${ids.length - gone.size} of ${ids.length} rows`);
 }
 export async function remove(coll, id) { return removeIds(coll, [id]); }
 
@@ -175,6 +184,52 @@ export async function deleteWbs(id) {
   const tasks = d.tasks.filter(t => wps.includes(t.wpId)).map(t => t.id);
   await removeIds('tasks', tasks); await removeIds('workPackages', wps); await removeIds('wbs', els);
   await dropTaskLinks(tasks);
+}
+/**
+ * Renumber WBS elements. moves = { oldId: newId }; each moved element takes its whole subtree along
+ * (1.3 -> 1.4 also turns 1.3.2.1 into 1.4.2.1). Swaps and shifts are fine in one call: every moved
+ * row is written under its new id first, then the ids nobody uses any more are deleted. Work
+ * packages follow their element, tasks get the new L2 for row-level security, and pending change
+ * requests that add an element keep pointing at it. Refuses to overwrite an element it isn't moving.
+ */
+export async function renumberWbs(moves) {
+  try { return await renumberWbsSteps(moves); } catch (e) {
+    // No transactions from the browser: if a step was refused, reload so the page shows what is really stored.
+    cache = null; await db(); queueNotify();
+    throw e;
+  }
+}
+async function renumberWbsSteps(moves) {
+  const d = await db();
+  const keys = Object.keys(moves).filter(k => moves[k] !== k).sort((a, b) => b.length - a.length);
+  if (!keys.length) return {};
+  const mapId = id => { if (id == null) return id; for (const k of keys) if (id === k || id.startsWith(k + '.')) return moves[k] + id.slice(k.length); return id; };
+  const moved = d.wbs.filter(w => mapId(w.id) !== w.id);
+  const movedIds = new Set(moved.map(w => w.id));
+  const next = moved.map(w => {
+    const id = mapId(w.id), parts = id.split('.');
+    const r = { ...clone(w), id, parent: parts.slice(0, -1).join('.') || null, level: parts.length };
+    if (r.level === 2) { if (r.owner === undefined) r.owner = null; if (!r.charter) r.charter = { scope: '', deliverables: '', acceptance: '', interfaces: '', version: 1, signedLead: null, signedPM: null }; }
+    return r;
+  });
+  const newIds = new Set(next.map(w => w.id));
+  if (newIds.size !== next.length) throw new Error('Renumber: two elements would get the same number');
+  const clash = d.wbs.find(w => newIds.has(w.id) && !movedIds.has(w.id));
+  if (clash) throw new Error(`Renumber: ${clash.id} ${clash.name} is already there`);
+  const { error } = await sb.from('wbs').upsert(next.map(r => rowFor('wbs', r)));
+  fail(error, 'Renumber wbs');
+  d.wbs = d.wbs.filter(w => !movedIds.has(w.id)).concat(next).sort(byWbsId);
+  const oldL2 = new Map(d.workPackages.map(w => [w.id, l2Of(w.wbsId)]));
+  await saveMany('workPackages', d.workPackages.filter(w => mapId(w.wbsId) !== w.wbsId).map(w => ({ ...w, wbsId: mapId(w.wbsId) })));
+  const l2Moved = new Set(d.workPackages.filter(w => oldL2.get(w.id) !== l2Of(w.wbsId)).map(w => w.id));
+  await saveMany('tasks', d.tasks.filter(t => l2Moved.has(t.wpId)));
+  try { // only the PM may edit change requests; the lead editor never renumbers additions waiting in one
+    await saveMany('changeRequests', d.changeRequests.filter(cr => (cr.adds || []).some(a => a.coll === 'wbs' && mapId(a.id) !== a.id))
+      .map(cr => ({ ...cr, adds: cr.adds.map(a => (a.coll === 'wbs' ? { ...a, id: mapId(a.id) } : a)) })));
+  } catch (e) { console.warn('Renumber: could not update change requests', e.message); }
+  await removeIds('wbs', moved.map(w => w.id).filter(id => !newIds.has(id)));
+  queueNotify();
+  return Object.fromEntries(moved.map(w => [w.id, mapId(w.id)]));
 }
 export const saveWorkPackage = w => save('workPackages', w);
 export async function deleteWorkPackage(id) {

@@ -1,15 +1,17 @@
 import { store, M, topbar, esc, toast, requireUser, submitCheckin, crSummary, impactHtml, gateName, runReminders } from './common.js';
 import { createSchedule } from './schedule.js';
+import { createWbsEditor } from './wbs-editor.js';
 
 const user = await requireUser('lead');
 topbar(user, 'lead.html');
 const app = document.getElementById('app');
 app.innerHTML = `<main class="hx-main"><div id="top"></div><div id="checkin"></div>
-  <div id="sched" style="margin:1rem 0"></div><div id="team" style="margin-bottom:1rem"></div><div id="bottom"></div></main>`;
+  <div id="sched" style="margin:1rem 0"></div><div id="team" style="margin-bottom:1rem"></div><div id="wbsed" style="margin-bottom:1rem"></div><div id="bottom"></div></main>`;
 await runReminders();
 
 const sched = createSchedule(document.getElementById('sched'), { mode: 'lead', user, store, title: 'My part of the schedule' });
 sched.on('cr', cr => toast(`${cr.id} sent to the PM for review`));
+createWbsEditor(document.getElementById('wbsed'), { store, toast, user });
 
 let showCheckin = false;
 let editing = null; // member id being edited, or 'new'
@@ -27,7 +29,7 @@ async function render() {
   // gates that my tasks feed (directly or through chains)
   const feeds = new Set();
   const myIds = new Set(myTasks.map(t => t.id));
-  const reach = (id, seen = new Set()) => { if (seen.has(id)) return false; seen.add(id); const t = s.tasks.find(x => x.id === id); return (t.deps || []).some(d => myIds.has(d) || reach(d, seen)); };
+  const reach = (id, seen = new Set()) => { if (seen.has(id)) return false; seen.add(id); const t = s.tasks.find(x => x.id === id); return ((t && t.deps) || []).some(d => myIds.has(d) || reach(d, seen)); };
   s.tasks.filter(t => t.milestone).forEach(g => { if (reach(g.id)) feeds.add(g.id); });
   const slips = Object.fromEntries(M.baselineGateSlips(s).map(g => [g.id, g.slip]));
   const upcoming = myTasks.filter(t => t.status !== 'done' && cur[t.id].end >= today).sort((a, b) => cur[a.id].end - cur[b.id].end).slice(0, 6);

@@ -1,5 +1,6 @@
 import { store, M, topbar, esc, toast, requireUser, decideCR, newBaseline, publishLatest, crSummary, impactHtml, gateName, runReminders } from './common.js';
 import { createSchedule } from './schedule.js';
+import { createWbsEditor } from './wbs-editor.js';
 
 const user = await requireUser('pm');
 topbar(user, 'pm.html');
@@ -13,12 +14,14 @@ app.innerHTML = `<main class="hx-main">
   <div class="grid g2" style="margin-top:1rem"><div id="publish"></div><div id="report"></div></div>
   <div id="sched" style="margin:1rem 0"></div>
   <div class="grid g2"><div id="decisions"></div><div id="settings"></div></div>
+  <div id="wbsed" style="margin-top:1rem"></div>
   <div class="grid g3" style="margin-top:1rem" id="later"></div>
 </main>`;
 
 await runReminders();
 let orgSel = null;
 const sched = createSchedule(document.getElementById('sched'), { mode: 'pm', user, store, title: 'Program schedule (editable)' });
+createWbsEditor(document.getElementById('wbsed'), { store, toast, user });
 let previewing = null;
 sched.on('preview', id => { previewing = id; render(); });
 let charterSel = '1.1';
@@ -135,7 +138,7 @@ async function render() {
   const ch = (l2.find(w => w.id === charterSel) || l2[0]);
   charterSel = ch.id;
   const c = ch.charter || {};
-  document.getElementById('settings').innerHTML = `<div class="card"><h2>Settings</h2>
+  document.getElementById('settings').innerHTML = `<div class="card"><h2>Settings <span class="grow"></span><a class="tiny ui" href="#wbsed">WBS structure & phases ↓</a></h2>
     <form id="cfgf"><div class="grid g2" style="gap:.2rem 1rem">
       <label class="field"><span>Review cycle (days)</span><input type="number" min="1" name="reviewCycleDays" value="${s.config.reviewCycleDays}"></label>
       <label class="field"><span>Check-in every (days)</span><input type="number" min="1" name="checkinIntervalDays" value="${s.config.checkinIntervalDays}"></label>
