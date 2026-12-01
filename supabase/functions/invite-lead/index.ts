@@ -15,6 +15,23 @@ function serviceKey(): string | undefined {
   return Deno.env.get('HALO_SERVICE_KEY') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || undefined;
 }
 
+// A publishable / anon key still passes the gateway (so sign-in checks work) but runs as `anon`,
+// which RLS blocks from profiles. Catch that up front instead of reporting "not the PM".
+function keyProblem(k: string): string | null {
+  const which = Deno.env.get('HALO_SERVICE_KEY') ? 'HALO_SERVICE_KEY' : 'SUPABASE_SERVICE_ROLE_KEY';
+  const fix = `Set the HALO_SERVICE_KEY function secret to the project's secret key (sb_secret_...).`;
+  if (k.startsWith('sb_publishable_')) return `${which} is the publishable key, not the secret key. ${fix}`;
+  if (k.startsWith('sb_secret_')) return null;
+  const parts = k.split('.');
+  if (parts.length === 3) {
+    try {
+      const role = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))).role;
+      if (role !== 'service_role') return `${which} is a "${role}" key, not service_role. ${fix}`;
+    } catch { /* not a readable JWT; let the calls below report what fails */ }
+  }
+  return null;
+}
+
 Deno.serve(async (req) => {
   cors = {
     'Access-Control-Allow-Origin': '*',
@@ -27,14 +44,18 @@ Deno.serve(async (req) => {
   const url = Deno.env.get('SUPABASE_URL')!;
   const service = serviceKey();
   if (!service) return json({ error: 'Server is missing its service key (see comment in invite-lead/index.ts)' }, 500);
+  const badKey = keyProblem(service);
+  if (badKey) return json({ error: badKey }, 500);
   const admin = createClient(url, service, { auth: { persistSession: false } });
 
   // 1. who is calling?
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   const { data: who, error: whoErr } = await admin.auth.getUser(token);
   if (whoErr || !who?.user) return json({ error: 'Not signed in' }, 401);
-  const { data: prof } = await admin.from('profiles').select('role, active').eq('id', who.user.id).single();
-  if (!prof || prof.role !== 'pm' || !prof.active) return json({ error: 'Only the PM can invite leads' }, 403);
+  const { data: prof, error: profErr } = await admin.from('profiles').select('role, active').eq('id', who.user.id).maybeSingle();
+  if (profErr) return json({ error: `Invite function could not read your profile: ${profErr.message}` }, 500);
+  if (!prof) return json({ error: 'Invite function cannot see your profile row. Its key is probably not the secret key (check the HALO_SERVICE_KEY secret).' }, 500);
+  if (prof.role !== 'pm' || !prof.active) return json({ error: 'Only the PM can invite leads' }, 403);
 
   // 2. validate input
   let body: { email?: string; name?: string; l2s?: string[]; redirectTo?: string };
@@ -53,13 +74,16 @@ Deno.serve(async (req) => {
   const uid = inv.user.id;
 
   // The signup trigger creates the profile; make sure name / role are right.
-  await admin.from('profiles').upsert({ id: uid, email, name: name || email.split('@')[0], title: 'Subteam lead', role: 'lead', active: true });
+  const up = await admin.from('profiles').upsert({ id: uid, email, name: name || email.split('@')[0], title: 'Subteam lead', role: 'lead', active: true });
+  if (up.error) console.error('profile upsert', email, up.error);
 
   // 4. hand over L2 items
   for (const id of l2s) {
-    const { data: row } = await admin.from('wbs').select('data').eq('id', id).single();
+    const { data: row, error: rowErr } = await admin.from('wbs').select('data').eq('id', id).single();
+    if (rowErr) console.error('wbs read', id, rowErr);
     if (!row || row.data?.level !== 2) continue;
-    await admin.from('wbs').update({ owner: uid, data: { ...row.data, owner: uid }, updated_at: new Date().toISOString() }).eq('id', id);
+    const upd = await admin.from('wbs').update({ owner: uid, data: { ...row.data, owner: uid }, updated_at: new Date().toISOString() }).eq('id', id);
+    if (upd.error) console.error('wbs owner', id, upd.error);
   }
   return json({ id: uid, email });
 });
