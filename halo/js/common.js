@@ -135,7 +135,7 @@ export function crSummary(s, cr) {
   }).concat((cr.adds || []).map(a => {
     const r = (s[a.coll] || []).find(x => x.id === a.id);
     const kind = { wbs: 'component', workPackages: 'work package', tasks: 'task' }[a.coll];
-    const where = a.coll === 'wbs' && r ? ` (${esc(r.id)} under ${esc(r.parent)})` : a.coll === 'workPackages' && r ? ` (${esc(r.phase)} under ${esc(r.wbsId)})` : '';
+    const where = a.coll === 'wbs' && r ? ` (${esc(r.id)} under ${esc(r.parent)})` : a.coll === 'workPackages' && r ? ` (${esc(M.phaseOf(s.config, r.phase).name)} under ${esc(r.wbsId)})` : '';
     return `<b>Add ${kind}</b>: ${esc(r ? r.name : a.name)}${where}`;
   })).join('<br>');
 }

@@ -7,6 +7,7 @@
 //   lead   drag/resize own bars -> drafts -> change request with required justification
 //   public L2 rollup of the published snapshot only, read-only
 import * as M from './model.js';
+import { workPackageDialog } from './dialog.js';
 
 const GROW = 40;
 const ROWS = [20, 24, 30, 38, 48];
@@ -145,7 +146,7 @@ export function createSchedule(el, opts) {
           }
           const acts2 = mode === 'pm' ? `<span class="acts"><button data-act="add-task" data-id="${wp.id}" title="Add task">+task</button><button data-act="ren-wp" data-id="${wp.id}" title="Rename">✎</button><button data-act="del-wp" data-id="${wp.id}" title="Delete work package">×</button></span>`
             : canStructure(elw.id) ? `<span class="acts"><button data-act="add-task" data-id="${wp.id}" title="Propose a task">+task</button>${isOwnPending(wp) ? `<button data-act="del-wp" data-id="${wp.id}" title="Withdraw">×</button>` : ''}</span>` : '';
-          rows.push(rowHtml('wp', `<span style="width:${(depth + 1) * 12 + 16}px;flex:none"></span><span class="ph ${wp.phase}">${wp.phase}</span><span class="nm" title="${esc(wp.name)}">${esc(wp.name)}</span>${pendTag(wp)}${acts2}`, hb));
+          rows.push(rowHtml('wp', `<span style="width:${(depth + 1) * 12 + 16}px;flex:none"></span>${phTag(wp.phase)}<span class="nm" title="${esc(wp.name)}">${esc(wp.name)}</span>${pendTag(wp)}${acts2}`, hb));
           y += ui.rowH;
         }
         visit(elw.id, depth + 1);
@@ -221,12 +222,14 @@ export function createSchedule(el, opts) {
     const who = (t.assignees || []).map(a => memberName(a.memberId)).filter(Boolean);
     const tip = `${t.name}\n${M.fmt(c.start)} to ${M.fmtY(c.end)} (${M.expDur(t.dur)} d expected; ${t.dur.o}/${t.dur.m}/${t.dur.p})\n${M.STATUS[status] || status}, ${t.pct || 0}%${who.length ? '\nAssigned: ' + who.join(', ') : ''}${t.pass ? '\nPass: ' + t.pass : ''}${t.pendingCR ? '\nProposed by a lead (' + t.pendingCR + '), not yet approved' : ''}`;
     const wp = state.workPackages.find(w => w.id === t.wpId);
-    h += `<div class="bar ${wp ? wp.phase : 'build'} ${status}${t.ladder ? ' ladder' : ''}${edit ? ' edit' : ' ro'}${t.pendingCR ? ' pend' : ''}${ui.selected === t.id ? ' sel' : ''}" data-task="${t.id}" style="left:${X(c.start)}px;width:${Math.max(4, X(c.end) - X(c.start))}px" title="${esc(tip)}">${esc(lbl)}${who.length ? `<span class="who">${who.length}👤</span>` : ''}<div class="pf" style="width:${t.pct || 0}%"></div>${edit ? '<div class="h" data-resize="1"></div>' : ''}</div>`;
+    const ph = M.phaseOf(state.config, wp ? wp.phase : 'build');
+    h += `<div class="bar ${status}${t.ladder ? ' ladder' : ''}${edit ? ' edit' : ' ro'}${t.pendingCR ? ' pend' : ''}${ui.selected === t.id ? ' sel' : ''}" data-task="${t.id}" style="left:${X(c.start)}px;width:${Math.max(4, X(c.end) - X(c.start))}px;background:${ph.color};color:${M.inkOn(ph.color)}" title="${esc(tip)}">${esc(lbl)}${who.length ? `<span class="who">${who.length}👤</span>` : ''}<div class="pf" style="width:${t.pct || 0}%"></div>${edit ? '<div class="h" data-resize="1"></div>' : ''}</div>`;
     if (p && (p.start !== c.start || p.end !== c.end || draft)) {
       h += `<div class="bar-prop${draft || inDraftRipple(t.id) ? ' draft' : ''}" style="left:${X(p.start)}px;width:${Math.max(4, X(p.end) - X(p.start))}px" title="Proposed: ${M.fmt(p.start)} to ${M.fmt(p.end)}"></div>`;
     }
     return h;
   }
+  function phTag(id) { const p = M.phaseOf(state.config, id); return `<span class="ph" style="background:${p.color};color:${M.inkOn(p.color)}">${esc(p.name)}</span>`; }
   function memberName(id) { const m = (state.members || []).find(x => x.id === id); return m ? m.name : null; }
   function inDraftRipple(id) { return !!(dprop && curS && (dprop[id].start !== curS[id].start || dprop[id].end !== curS[id].end)); }
 
@@ -250,7 +253,7 @@ export function createSchedule(el, opts) {
       ${mode === 'pm' ? '<span><i class="lg-base"></i>Baseline</span>' : ''}<span><i class="lg-cur"></i>Current prediction</span>
       <span><i class="lg-prop"></i>Pending change request / proposed item</span>${mode === 'lead' ? '<span><i class="lg-draft"></i>Your draft (and ripple)</span>' : ''}
       <span><i class="lg-wh"></i>Pessimistic finish</span><span><i class="lg-gate"></i>Gate</span><span><i class="lg-today"></i>Today</span>
-      <span>Phases: <span class="ph design">design</span> <span class="ph build">build</span> <span class="ph test">test</span> <span class="ph integrate">integrate</span></span>
+      <span>Phases: ${M.phasesOf(state.config).map(p => phTag(p.id)).join(' ')}</span>
       <span>Dark left edge = test-ladder step with pass criteria · ⚠ at risk · ✓ done</span></div>`;
   }
 
@@ -298,7 +301,7 @@ export function createSchedule(el, opts) {
     const b = bt[t.id];
     const info = `<dl>
       <dt>WBS</dt><dd>${esc(wbsId)} ${esc(el ? el.name : '')}</dd>
-      ${wp ? `<dt>Work pkg</dt><dd>${esc(wp.name)} (${wp.phase})</dd>` : ''}
+      ${wp ? `<dt>Work pkg</dt><dd>${esc(wp.name)} (${esc(M.phaseOf(state.config, wp.phase).name)})</dd>` : ''}
       <dt>Owner</dt><dd>${esc(M.personName(state, owner))}</dd>
       <dt>Current</dt><dd>${M.fmt(c.start)} → ${M.fmtY(c.end)}</dd>
       ${b && mode === 'pm' ? `<dt>Baseline</dt><dd>${M.fmt(b.start)} → ${M.fmtY(b.end)} ${c.end - M.toDay(b.end) ? `<b style="color:var(--risk)">(${sign(c.end - M.toDay(b.end))} d)</b>` : ''}</dd>` : ''}
@@ -538,10 +541,9 @@ export function createSchedule(el, opts) {
         ui.expanded.add(parent.id); return emit('change', { type: 'wbs' });
       }
       case 'add-wp': {
-        const name = prompt('Work package name (component × phase)', ''); if (!name) return;
-        let phase = (prompt('Phase: design, build, test or integrate', 'build') || 'build').trim().toLowerCase();
-        if (!M.PHASES.includes(phase)) phase = 'build';
-        await store.saveWorkPackage({ wbsId: ds.id, phase, name, ...pendFlags() });
+        const el = state.wbs.find(w => w.id === ds.id);
+        const wps = await workPackageDialog(state.config, el); if (!wps) return;
+        for (const w of wps) await store.saveWorkPackage({ wbsId: ds.id, phase: w.phase, name: w.name, ...pendFlags() });
         ui.expanded.add(ds.id); return emit('change', { type: 'wp' });
       }
       case 'ren-el': {
