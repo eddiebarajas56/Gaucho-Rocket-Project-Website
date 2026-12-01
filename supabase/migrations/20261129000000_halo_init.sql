@@ -155,6 +155,8 @@ do $$ declare t text; begin
   end loop;
 end $$;
 
+-- Table privileges for the API roles live in 20261129010000_halo_grants.sql (run it after this file).
+
 -- ---------- starting data: settings + clean WBS v0.1 (no owners, no schedule) ----------
 insert into public.settings (id, data) values ('config', '{"projectStart": "2026-11-30", "projectEnd": "2027-10-31", "reviewCycleDays": 7, "checkinIntervalDays": 2, "cycleStart": "2026-11-30", "slipThresholdDays": 7, "reminderDaysBefore": 3}'::jsonb) on conflict (id) do nothing;
 
