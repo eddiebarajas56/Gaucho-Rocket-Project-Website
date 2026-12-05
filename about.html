@@ -393,6 +393,17 @@
   @media (max-width: 600px) {
     .sponsor-grid--diamond .sponsor { flex-basis: 100%; }
   }
+  /* Diamond hover: swap the white background for an icy blue */
+.sponsor-grid--diamond .sponsor__tile {
+  transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+.sponsor-grid--diamond a.sponsor__tile:hover,
+.sponsor-grid--diamond a.sponsor__tile:focus-visible {
+  background:
+    linear-gradient(180deg, #d6f3ff 0%, #a8e0fa 100%) padding-box,
+    linear-gradient(135deg, #b9f2ff, #7dd3fc 35%, #ffffff 55%, #c4b5fd 80%, #b9f2ff) border-box;
+  box-shadow: 0 14px 36px rgba(125, 211, 252, .6);
+}
 </style>
 
 <section class="sponsors" id="sponsors">
