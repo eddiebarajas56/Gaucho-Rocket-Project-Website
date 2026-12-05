@@ -291,7 +291,7 @@
   .sponsors .section-title { color: #fff; }
   .sponsors__intro { max-width: 40rem; margin: 1rem 0 0; color: rgba(255,255,255,.85); }
 
-  .sponsors__tier {
+  .sponsors__ {
     margin: 3.5rem 0 1.5rem;
     padding-bottom: .75rem;
     border-bottom: 2px solid var(--gold, #febc11);
@@ -360,13 +360,38 @@
   .sponsors__cta p { margin: 0 0 1.25rem; font-size: 1.25rem; }
 
   @media (prefers-reduced-motion: reduce) { .sponsor__tile { transition: none; } }
+  /* Diamond tier */
+.sponsors__tier--diamond { border-bottom-color: #b9f2ff; }
+.sponsors__tier--diamond span { color: #b9f2ff; }
+
+.sponsor-grid--diamond { grid-template-columns: repeat(2, 1fr); gap: 1.5rem; }
+.sponsor-grid--diamond .sponsor__tile {
+  border-top-color: #b9f2ff;
+  padding: 2rem 1.25rem 1.5rem;
+  background: linear-gradient(180deg, #ffffff 0%, #eef9fd 100%);
+}
+.sponsor-grid--diamond .sponsor__logo { height: 9rem; max-width: 16rem; }
+.sponsor-grid--diamond .sponsor__name { font-size: 1.15rem; }
+
+@media (max-width: 600px) {
+  .sponsor-grid--diamond { grid-template-columns: 1fr; }
+}
 </style>
 
 <section class="sponsors" id="sponsors">
   <div class="wrap">
     <h2 class="section-title">Our Sponsors</h2>
     <p class="sponsors__intro">Student-built rockets don’t fly without the people and companies who back us. Thank you.</p>
+    <h3 class="sponsors__tier sponsors__tier--diamond">Diamond Sponsors <span>$5,000+</span></h3>
+      <ul class="sponsor-grid sponsor-grid--diamond">
 
+            <li class="sponsor">
+              <a class="sponsor__tile" href="https://example.com" target="_blank" rel="noopener">
+                <span class="sponsor__logo"><img src="images/your-logo.png" alt="" loading="lazy"></span>
+                <span class="sponsor__name">Sponsor Name</span>
+              </a>
+            </li>
+      </ul>
     <h3 class="sponsors__tier">Gold Sponsors <span>$2,000+</span></h3>
     <ul class="sponsor-grid sponsor-grid--gold">
       
