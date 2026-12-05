@@ -360,22 +360,44 @@
   .sponsors__cta p { margin: 0 0 1.25rem; font-size: 1.25rem; }
 
   @media (prefers-reduced-motion: reduce) { .sponsor__tile { transition: none; } }
-  /* Diamond tier */
-.sponsors__tier--diamond { border-bottom-color: #b9f2ff; }
-.sponsors__tier--diamond span { color: #b9f2ff; }
-
-.sponsor-grid--diamond { grid-template-columns: repeat(2, 1fr); gap: 1.5rem; }
-.sponsor-grid--diamond .sponsor__tile {
-  border-top-color: #b9f2ff;
-  padding: 2rem 1.25rem 1.5rem;
-  background: linear-gradient(180deg, #ffffff 0%, #eef9fd 100%);
-}
-.sponsor-grid--diamond .sponsor__logo { height: 9rem; max-width: 16rem; }
-.sponsor-grid--diamond .sponsor__name { font-size: 1.15rem; }
-
-@media (max-width: 600px) {
-  .sponsor-grid--diamond { grid-template-columns: 1fr; }
-}
+        /* Diamond tier */
+      .sponsors__tier--diamond {
+        text-align: center;
+        border-bottom: 2px solid;
+        border-image: linear-gradient(90deg, transparent, #7dd3fc 20%, #fff 50%, #7dd3fc 80%, transparent) 1;
+      }
+      .sponsors__tier--diamond span { color: #b9f2ff; }
+      
+      /* centered, same tile width as before (half the row), wraps and re-centers */
+      .sponsor-grid--diamond {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 1.5rem;
+      }
+      .sponsor-grid--diamond .sponsor { flex: 0 1 calc(50% - .75rem); }
+      
+      .sponsor-grid--diamond .sponsor__tile {
+        padding: 2rem 1.25rem 1.5rem;
+        border: 3px solid transparent;
+        border-radius: 10px;
+        /* gradient border: icy cyan to white to soft violet */
+        background:
+          linear-gradient(180deg, #ffffff 0%, #eef9fd 100%) padding-box,
+          linear-gradient(135deg, #b9f2ff, #7dd3fc 35%, #ffffff 55%, #c4b5fd 80%, #b9f2ff) border-box;
+        box-shadow: 0 0 28px rgba(185, 242, 255, .35);
+      }
+      a.sponsor__tile:hover, a.sponsor__tile:focus-visible { }
+      .sponsor-grid--diamond a.sponsor__tile:hover,
+      .sponsor-grid--diamond a.sponsor__tile:focus-visible {
+        box-shadow: 0 12px 32px rgba(185, 242, 255, .45);
+      }
+      .sponsor-grid--diamond .sponsor__logo { height: 9rem; max-width: 16rem; }
+      .sponsor-grid--diamond .sponsor__name { font-size: 1.15rem; }
+      
+      @media (max-width: 600px) {
+        .sponsor-grid--diamond .sponsor { flex-basis: 100%; }
+      }
 </style>
 
 <section class="sponsors" id="sponsors">
