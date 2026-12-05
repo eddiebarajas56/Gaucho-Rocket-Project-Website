@@ -284,14 +284,14 @@
 
 <style>
   .sponsors {
-    background: #0a1a2b;   /* UCSB navy blue */
+    background: #0a1a2b;
     color: #fff;
     padding-block: clamp(4rem, 10vw, 7rem);
   }
   .sponsors .section-title { color: #fff; }
   .sponsors__intro { max-width: 40rem; margin: 1rem 0 0; color: rgba(255,255,255,.85); }
 
-  .sponsors__ {
+  .sponsors__tier {
     margin: 3.5rem 0 1.5rem;
     padding-bottom: .75rem;
     border-bottom: 2px solid var(--gold, #febc11);
@@ -302,7 +302,6 @@
   }
   .sponsors__tier span { margin-left: .5rem; font-weight: 500; color: rgba(255,255,255,.7); }
 
-  /* 4-column grid */
   .sponsor-grid {
     list-style: none; margin: 0; padding: 0;
     display: grid;
@@ -312,7 +311,6 @@
   @media (max-width: 900px) { .sponsor-grid { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 420px) { .sponsor-grid { gap: .75rem; } }
 
-  /* white tile holding logo + name */
   .sponsor__tile {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: .9rem;
@@ -333,11 +331,10 @@
     box-shadow: 0 12px 28px rgba(0,0,0,.35);
   }
 
-  /* fixed logo size: every logo gets the same frame */
   .sponsor__logo {
     display: flex; align-items: center; justify-content: center;
     width: 100%;
-    height: 5.5rem;          /* change this to resize all logos */
+    height: 5.5rem;
     max-width: 10rem;
   }
   .sponsor__logo img {
@@ -360,44 +357,42 @@
   .sponsors__cta p { margin: 0 0 1.25rem; font-size: 1.25rem; }
 
   @media (prefers-reduced-motion: reduce) { .sponsor__tile { transition: none; } }
-        /* Diamond tier */
-      .sponsors__tier--diamond {
-        text-align: center;
-        border-bottom: 2px solid;
-        border-image: linear-gradient(90deg, transparent, #7dd3fc 20%, #fff 50%, #7dd3fc 80%, transparent) 1;
-      }
-      .sponsors__tier--diamond span { color: #b9f2ff; }
-      
-      /* centered, same tile width as before (half the row), wraps and re-centers */
-      .sponsor-grid--diamond {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: center;
-        gap: 1.5rem;
-      }
-      .sponsor-grid--diamond .sponsor { flex: 0 1 calc(50% - .75rem); }
-      
-      .sponsor-grid--diamond .sponsor__tile {
-        padding: 2rem 1.25rem 1.5rem;
-        border: 3px solid transparent;
-        border-radius: 10px;
-        /* gradient border: icy cyan to white to soft violet */
-        background:
-          linear-gradient(180deg, #ffffff 0%, #eef9fd 100%) padding-box,
-          linear-gradient(135deg, #b9f2ff, #7dd3fc 35%, #ffffff 55%, #c4b5fd 80%, #b9f2ff) border-box;
-        box-shadow: 0 0 28px rgba(185, 242, 255, .35);
-      }
-      a.sponsor__tile:hover, a.sponsor__tile:focus-visible { }
-      .sponsor-grid--diamond a.sponsor__tile:hover,
-      .sponsor-grid--diamond a.sponsor__tile:focus-visible {
-        box-shadow: 0 12px 32px rgba(185, 242, 255, .45);
-      }
-      .sponsor-grid--diamond .sponsor__logo { height: 9rem; max-width: 16rem; }
-      .sponsor-grid--diamond .sponsor__name { font-size: 1.15rem; }
-      
-      @media (max-width: 600px) {
-        .sponsor-grid--diamond .sponsor { flex-basis: 100%; }
-      }
+
+  /* ---------- Diamond tier (keep last) ---------- */
+  .sponsors__tier--diamond {
+    text-align: center;
+    border-bottom: 2px solid;
+    border-image: linear-gradient(90deg, transparent, #7dd3fc 20%, #fff 50%, #7dd3fc 80%, transparent) 1;
+  }
+  .sponsors__tier--diamond span { color: #b9f2ff; }
+
+  .sponsor-grid--diamond {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1.5rem;
+  }
+  .sponsor-grid--diamond .sponsor { flex: 0 1 calc(50% - .75rem); }
+
+  .sponsor-grid--diamond .sponsor__tile {
+    padding: 2rem 1.25rem 1.5rem;
+    border: 3px solid transparent;
+    border-radius: 10px;
+    background:
+      linear-gradient(180deg, #ffffff 0%, #eef9fd 100%) padding-box,
+      linear-gradient(135deg, #b9f2ff, #7dd3fc 35%, #ffffff 55%, #c4b5fd 80%, #b9f2ff) border-box;
+    box-shadow: 0 0 28px rgba(185, 242, 255, .35);
+  }
+  .sponsor-grid--diamond a.sponsor__tile:hover,
+  .sponsor-grid--diamond a.sponsor__tile:focus-visible {
+    box-shadow: 0 12px 32px rgba(185, 242, 255, .45);
+  }
+  .sponsor-grid--diamond .sponsor__logo { height: 9rem; max-width: 16rem; }
+  .sponsor-grid--diamond .sponsor__name { font-size: 1.15rem; }
+
+  @media (max-width: 600px) {
+    .sponsor-grid--diamond .sponsor { flex-basis: 100%; }
+  }
 </style>
 
 <section class="sponsors" id="sponsors">
