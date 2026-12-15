@@ -100,7 +100,7 @@
     var spacing = clampSpacing(opts.spacing), showAll = false;
     // which types are on the line; the legend buttons toggle them
     var shown = {};
-    (opts.show || (root.getAttribute('data-show') || 'milestone').split(/[\s,]+/)).forEach(function (k) { if (TYPES[k]) shown[k] = true; });
+    (opts.show || (root.getAttribute('data-show') || 'design').split(/[\s,]+/)).forEach(function (k) { if (TYPES[k]) shown[k] = true; });
     // data-zoom-base="1120": the timeline is laid out for that width and, on wider screens, zoomed up as a whole to fill it
     var zoomBase = +(root.getAttribute('data-zoom-base') || opts.zoomBase || 0), zoom = 1;
     // the legend sits in the toolbar, which sticks to the top of the screen
